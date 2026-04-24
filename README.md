@@ -166,32 +166,36 @@ git clone https://github.com/SuShuheng/SuperDL-frame.git ~/.claude/plugins/super
 
 `memory_preload` / `checkpoint_resume` / `training_tricks` / `loss_toolbox` / `optimizer_toolbox` / `augmentation` / `tta` / `batch_inference` / `postprocessing` / `agent_workflow` / `testing` / `packaging`
 
-详细依赖关系和冲突检测规则见 [docs/module-registry.md](docs/module-registry.md)。
+详细依赖关系和冲突检测规则见 [module-registry.md](plugins/superdl-frame/docs/module-registry.md)。
 
-## 项目文件结构
+## 仓库文件结构
 
 ```
-SuperDL-frame/
+SuperDL-frame/                    # Marketplace 仓库
   .claude-plugin/
-    plugin.json               # 插件元数据
-  blueprints/                 # 蓝图模板文件
-    model/                    # 模型相关蓝图
-    config/                   # 配置相关蓝图
-    data/                     # 数据相关蓝图
-    training/                 # 训练相关蓝图
-    prediction/               # 预测相关蓝图
-    utils/                    # 工具蓝图
-    cli/                      # CLI 蓝图
-    packaging/                # 打包蓝图
-    testing/                  # 测试蓝图
-    docs/                     # 文档蓝图
-    claude/                   # Agent 定义和技能蓝图
-  docs/
-    blueprint-spec.md         # 蓝图插槽规范
-    module-registry.md        # 模块注册表
-  skills/
-    scaffold-project/
-      SKILL.md                # 主技能入口
+    marketplace.json              # Marketplace 注册表
+  plugins/
+    superdl-frame/                # 插件目录
+      .claude-plugin/
+        plugin.json               # 插件元数据
+      blueprints/                 # 蓝图模板文件
+        model/                    # 模型相关蓝图
+        config/                   # 配置相关蓝图
+        data/                     # 数据相关蓝图
+        training/                 # 训练相关蓝图
+        prediction/               # 预测相关蓝图
+        utils/                    # 工具蓝图
+        cli/                      # CLI 蓝图
+        packaging/                # 打包蓝图
+        testing/                  # 测试蓝图
+        docs/                     # 文档蓝图
+        claude/                   # Agent 定义和技能蓝图
+      docs/
+        blueprint-spec.md         # 蓝图插槽规范
+        module-registry.md        # 模块注册表
+      skills/
+        scaffold-project/
+          SKILL.md                # 主技能入口
 ```
 
 ## 技术栈
