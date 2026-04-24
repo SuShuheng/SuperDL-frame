@@ -1,0 +1,30 @@
+{
+  "name": "superdl-frame-marketplace",
+  "description": "SuperDL-frame: Interactive ML training project scaffolding plugin for Claude Code",
+  "owner": {
+    "name": "SuShuHeng"
+  },
+  "plugins": [
+    {
+      "name": "superdl-frame",
+      "description": "Interactive 8-phase guided workflow for generating complete ML training packages from model architecture and data preprocessing specifications.",
+      "version": "0.1.0",
+      "author": {
+        "name": "SuShuHeng"
+      },
+      "license": "Apache-2.0",
+      "keywords": [
+        "scaffold",
+        "model",
+        "training",
+        "medical-imaging",
+        "project-generator",
+        "pytorch",
+        "deep-learning"
+      ],
+      "category": "development",
+      "source": ".",
+      "homepage": "https://github.com/SuShuheng/SuperDL-frame"
+    }
+  ]
+}

@@ -11,6 +11,10 @@
     "model",
     "training",
     "medical-imaging",
-    "project-generator"
-  ]
+    "project-generator",
+    "pytorch",
+    "deep-learning"
+  ],
+  "homepage": "https://github.com/SuShuheng/SuperDL-frame",
+  "repository": "https://github.com/SuShuheng/SuperDL-frame"
 }

@@ -14,14 +14,21 @@
 
 ## 安装
 
-将插件安装到 Claude Code 插件目录：
+### 方式一：Marketplace 安装（推荐）
 
 ```bash
-# 克隆仓库
-git clone https://github.com/SuShuHeng/SuperDL-frame.git
+# 添加 marketplace
+claude plugin marketplace add SuShuheng/SuperDL-frame
 
-# 复制到 Claude Code 插件目录
-cp -r SuperDL-frame ~/.claude/plugins/superdl-frame
+# 安装插件
+claude plugin install superdl-frame
+```
+
+### 方式二：手动安装
+
+```bash
+# 克隆仓库到 Claude Code 插件目录
+git clone https://github.com/SuShuheng/SuperDL-frame.git ~/.claude/plugins/superdl-frame
 ```
 
 安装后在 Claude Code 中通过 `/superdl-frame:scaffold-project` 触发。
