@@ -1,0 +1,49 @@
+# training_config.yaml
+# Training hyperparameters and optimization settings.
+
+training:
+  # Number of training epochs.
+  epochs: 100
+  # Mini-batch size.
+  batch_size: 32
+  # Initial learning rate.
+  learning_rate: 0.001
+  # L2 regularization strength.
+  weight_decay: 0.01
+  # Optimizer. Supported: AdamW, Adam, SGD.
+  optimizer: AdamW
+  # Learning rate scheduler. Supported: CosineAnnealingLR, StepLR,
+  # ReduceLROnPlateau, OneCycleLR, CosineAnnealingWarmRestarts.
+  scheduler: CosineAnnealingLR
+  # Scheduler keyword arguments. Auto-filled if empty.
+  scheduler_params: {}
+  # Random seed for reproducibility.
+  random_seed: 42
+
+  # Device. Supported: cuda, cpu, auto, cuda:0, cuda:1.
+  device: auto
+  # DataLoader worker processes.
+  num_workers: 8
+  # Enable mixed-precision (AMP) training.
+  mixed_precision: false
+  # Max gradient norm for clipping. 0.0 = disabled.
+  gradient_clip_val: 0.0
+  # Gradient accumulation steps before optimizer.step().
+  accumulate_grad_batches: 1
+
+  # Output activation function.
+  # sigmoid: binary classification (default)
+  # softmax: multi-class classification
+  # none: raw logits
+  output_activation: sigmoid
+
+  # Loss function type. Supported: bce, focal, bce_label_smoothing,
+  # dice, tversky, focal_tversky, combined.
+  loss_type: bce
+
+  # Optional pretrained checkpoint for warm start.
+  pretrained_model_path: ""
+  # When true, only load model weights (skip optimizer/scheduler state).
+  load_weights_only: false
+  # Require checkpoint keys to match exactly.
+  strict_load: false

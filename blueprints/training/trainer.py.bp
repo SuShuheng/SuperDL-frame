@@ -1,0 +1,398 @@
+"""
+Trainer Blueprint
+=================
+Generic single-model training loop with AMP, gradient clipping,
+checkpointing, and early stopping.
+
+Uses getattr() for config access to be compatible with dataclass-based Config.
+"""
+import copy
+import logging
+import os
+import time
+from pathlib import Path
+from typing import Dict, Optional, Any
+
+import torch
+import torch.nn as nn
+
+from .early_stopping import EarlyStopping
+from .loss import create_criterion
+
+# <<SLOT:model_import>>
+# Example: from ...model.my_model import MyModel
+# <</SLOT:model_import>>
+
+logger = logging.getLogger(__name__)
+
+
+class Trainer:
+    """Generic trainer with AMP, gradient clipping, checkpointing, and early stopping.
+
+    Args:
+        config: Configuration dataclass (model, training, experiment, monitoring).
+        model: nn.Module model instance (created externally and injected).
+        train_loader: DataLoader for training data.
+        val_loader: DataLoader for validation data.
+        test_loader: Optional DataLoader for test data.
+    """
+
+    def __init__(self, config, model, train_loader, val_loader, test_loader=None):
+        self.config = config
+        self.model = model
+        self.train_loader = train_loader
+        self.val_loader = val_loader
+        self.test_loader = test_loader
+
+        # Device
+        device_str = getattr(config.training, 'device', 'auto')
+        if device_str == "auto":
+            device_str = "cuda" if torch.cuda.is_available() else "cpu"
+        self.device = torch.device(device_str)
+        self.model.to(self.device)
+
+        # Loss
+        self.criterion = create_criterion(config)
+
+        # Optimizer
+        self.optimizer = self._create_optimizer()
+
+        # Scheduler
+        self.scheduler = self._create_scheduler()
+
+        # AMP
+        self.use_amp = getattr(config.training, 'mixed_precision', False) and self.device.type == "cuda"
+        self.scaler = torch.amp.GradScaler("cuda") if self.use_amp else None
+
+        # Early stopping
+        es_cfg = getattr(config.monitoring, 'early_stopping', {})
+        self.early_stopping = None
+        if isinstance(es_cfg, dict) and es_cfg.get("enabled", True):
+            self.early_stopping = EarlyStopping(
+                patience=es_cfg.get("patience", 10),
+                min_delta=es_cfg.get("min_delta", 0.001),
+                mode=es_cfg.get("mode", "min"),
+            )
+
+        # Training state
+        self.current_epoch = 0
+        self.best_metric = None
+        self.history = []
+
+        # Output directories
+        ckpt_dir = getattr(config.experiment, 'checkpoint_dir', 'experiments/checkpoints')
+        self.checkpoint_dir = Path(ckpt_dir)
+        self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+        # Model selection config
+        ms_cfg = getattr(config.monitoring, 'model_selection', {})
+        self.metric_name = ms_cfg.get("metric", "val_loss") if isinstance(ms_cfg, dict) else "val_loss"
+        self.metric_mode = ms_cfg.get("mode", "min") if isinstance(ms_cfg, dict) else "min"
+
+        # Freeze layers if configured
+        self.apply_freezing()
+
+    # -- Public API --------------------------------------------------------
+
+    def train(self) -> Dict:
+        """Run the full training loop. Returns summary dict."""
+        epochs = getattr(self.config.training, 'epochs', 100)
+
+        # Resume from latest checkpoint
+        resume_path = self.checkpoint_dir / "latest_model.pth"
+        if resume_path.exists():
+            self.load_checkpoint(str(resume_path), resume=True)
+
+        logger.info("Starting training: %d epochs, device=%s", epochs, self.device)
+
+        for epoch in range(self.current_epoch, epochs):
+            self.current_epoch = epoch
+            epoch_start = time.time()
+
+            train_metrics = self.train_epoch(epoch)
+            val_metrics = self.validate_epoch()
+
+            combined = {**train_metrics, **val_metrics}
+            combined["epoch"] = epoch
+            combined["lr"] = self.optimizer.param_groups[0]["lr"]
+            combined["time"] = time.time() - epoch_start
+
+            # <<SLOT:epoch_logging>>
+            parts = [f"Epoch {epoch}/{epochs}"]
+            for k, v in combined.items():
+                if isinstance(v, float):
+                    parts.append(f"{k}={v:.4f}")
+            logger.info(" | ".join(parts))
+            # <</SLOT:epoch_logging>>
+
+            # Track best
+            metric_val = combined.get(self.metric_name)
+            is_best = False
+            if metric_val is not None:
+                if self.best_metric is None:
+                    self.best_metric = metric_val
+                    is_best = True
+                elif self.metric_mode == "min" and metric_val < self.best_metric:
+                    self.best_metric = metric_val
+                    is_best = True
+                elif self.metric_mode == "max" and metric_val > self.best_metric:
+                    self.best_metric = metric_val
+                    is_best = True
+
+            self.history.append(combined)
+
+            # Save checkpoints
+            self.save_checkpoint(str(self.checkpoint_dir / "latest_model.pth"))
+            if is_best:
+                self.save_checkpoint(
+                    str(self.checkpoint_dir / "best_model.pth"), is_best=True
+                )
+                logger.info("  New best %s: %.6f", self.metric_name, self.best_metric)
+
+            # <<CONDITIONAL_SLOT:early_stopping_check:early_stopping>>
+            if self.early_stopping is not None and metric_val is not None:
+                if self.early_stopping(metric_val):
+                    logger.info("Early stopping triggered at epoch %d", epoch + 1)
+                    break
+            # <</CONDITIONAL_SLOT:early_stopping_check:early_stopping>>
+
+            # Scheduler step
+            if self.scheduler is not None:
+                if isinstance(self.scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
+                    self.scheduler.step(metric_val)
+                else:
+                    self.scheduler.step()
+
+        summary = {
+            "total_epochs": len(self.history),
+            "best_metric": self.best_metric,
+            "history": self.history,
+        }
+        logger.info("Training complete. Best %s: %.6f", self.metric_name, self.best_metric or 0)
+        return summary
+
+    def train_epoch(self, epoch: int) -> Dict:
+        """Run one training epoch."""
+        self.model.train()
+        total_loss = 0.0
+        num_batches = 0
+
+        for batch_idx, (inputs, labels) in enumerate(self.train_loader):
+            inputs = inputs.to(self.device, non_blocking=True)
+            labels = labels.to(self.device, non_blocking=True).float()
+
+            # <<CONDITIONAL_SLOT:mixup_batch:training_tricks>>
+            # MixUp augmentation (optional).
+            # Example:
+            #   mixup_cfg = getattr(self.config.training, 'mixup', None)
+            #   if mixup_cfg and getattr(mixup_cfg, 'enabled', False):
+            #       lam = np.random.beta(mixup_cfg.alpha, mixup_cfg.alpha)
+            #       idx = torch.randperm(inputs.size(0)).to(self.device)
+            #       inputs = lam * inputs + (1 - lam) * inputs[idx]
+            #       labels = lam * labels + (1 - lam) * labels[idx]
+            # <</CONDITIONAL_SLOT:mixup_batch:training_tricks>>
+
+            # Forward + backward
+            if self.use_amp:
+                with torch.amp.autocast("cuda"):
+                    logits = self.model(inputs)
+                    loss = self._compute_loss(logits, labels)
+                self.scaler.scale(loss).backward()
+
+                grad_clip = getattr(self.config.training, 'gradient_clip_val', 0.0)
+                if grad_clip > 0:
+                    self.scaler.unscale_(self.optimizer)
+                    nn.utils.clip_grad_norm_(self.model.parameters(), grad_clip)
+
+                accum = getattr(self.config.training, 'accumulate_grad_batches', 1)
+                if (batch_idx + 1) % accum == 0:
+                    self.scaler.step(self.optimizer)
+                    self.scaler.update()
+                    self.optimizer.zero_grad(set_to_none=True)
+            else:
+                logits = self.model(inputs)
+                loss = self._compute_loss(logits, labels)
+                loss.backward()
+
+                grad_clip = getattr(self.config.training, 'gradient_clip_val', 0.0)
+                if grad_clip > 0:
+                    nn.utils.clip_grad_norm_(self.model.parameters(), grad_clip)
+
+                accum = getattr(self.config.training, 'accumulate_grad_batches', 1)
+                if (batch_idx + 1) % accum == 0:
+                    self.optimizer.step()
+                    self.optimizer.zero_grad(set_to_none=True)
+
+            # <<CONDITIONAL_SLOT:hem_weights:training_tricks>>
+            # Hard Example Mining loss re-weighting (optional).
+            # <</CONDITIONAL_SLOT:hem_weights:training_tricks>>
+
+            total_loss += loss.item()
+            num_batches += 1
+
+        avg_loss = total_loss / max(num_batches, 1)
+
+        # <<SLOT:metrics_calculation>>
+        # Compute training metrics. Default: just loss.
+        metrics = {"train_loss": avg_loss}
+        # <</SLOT:metrics_calculation>>
+        return metrics
+
+    def validate_epoch(self) -> Dict:
+        """Run validation."""
+        self.model.eval()
+        total_loss = 0.0
+        num_batches = 0
+        all_preds, all_probs, all_labels = [], [], []
+
+        with torch.no_grad():
+            for inputs, labels in self.val_loader:
+                inputs = inputs.to(self.device, non_blocking=True)
+                labels = labels.to(self.device, non_blocking=True).float()
+
+                logits = self.model(inputs)
+                loss = self._compute_loss(logits, labels)
+                total_loss += loss.item()
+                num_batches += 1
+
+                probs = self._apply_output_activation(logits)
+                preds = (probs >= 0.5).float()
+                all_preds.extend(preds.cpu().numpy().flatten())
+                all_probs.extend(probs.cpu().numpy().flatten())
+                all_labels.extend(labels.cpu().numpy().flatten())
+
+        import numpy as np
+        avg_loss = total_loss / max(num_batches, 1)
+        y_true = np.array(all_labels)
+        y_pred = np.array(all_preds)
+        y_prob = np.array(all_probs)
+        metrics = {"val_loss": avg_loss, "val_accuracy": float((y_true == y_pred).mean())}
+
+        try:
+            from sklearn.metrics import roc_auc_score
+            if len(np.unique(y_true)) > 1:
+                metrics["val_auc"] = float(roc_auc_score(y_true, y_prob))
+        except (ImportError, ValueError):
+            pass
+        return metrics
+
+    # -- Loss / Activation helpers -----------------------------------------
+
+    def _compute_loss(self, logits, labels):
+        """Compute loss, handling shape mismatch."""
+        if logits.dim() > labels.dim():
+            return self.criterion(logits.squeeze(-1), labels)
+        return self.criterion(logits, labels)
+
+    def _apply_output_activation(self, logits):
+        """Apply output activation based on config."""
+        activation = getattr(self.config.training, 'output_activation', 'sigmoid')
+        if activation == "sigmoid":
+            return torch.sigmoid(logits)
+        elif activation == "softmax":
+            return torch.softmax(logits, dim=-1)
+        return logits
+
+    # -- Checkpointing -----------------------------------------------------
+
+    def save_checkpoint(self, path: str, is_best: bool = False):
+        """Save training checkpoint."""
+        checkpoint = {
+            "epoch": self.current_epoch,
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "best_metric": self.best_metric,
+            "config_snapshot": (
+                self.config.config_snapshot()
+                if hasattr(self.config, 'config_snapshot') else None
+            ),
+        }
+        if self.scheduler is not None:
+            checkpoint["scheduler_state_dict"] = self.scheduler.state_dict()
+        # <<CONDITIONAL_SLOT:checkpoint_extra_save:training_tricks>>
+        if self.scaler is not None:
+            checkpoint["scaler_state_dict"] = self.scaler.state_dict()
+        # <</CONDITIONAL_SLOT:checkpoint_extra_save:training_tricks>>
+        # <<OPTIONAL_SLOT:checkpoint_extra_keys>>
+        # Additional checkpoint keys (e.g. HEM state).
+        # <</OPTIONAL_SLOT:checkpoint_extra_keys>>
+        torch.save(checkpoint, path)
+
+    def load_checkpoint(self, path: str, resume: bool = False):
+        """Load checkpoint."""
+        checkpoint = torch.load(path, map_location=self.device, weights_only=False)
+        self.model.load_state_dict(checkpoint["model_state_dict"])
+        self.current_epoch = checkpoint.get("epoch", 0) + 1 if resume else 0
+        self.best_metric = checkpoint.get("best_metric")
+        if resume:
+            if "optimizer_state_dict" in checkpoint:
+                self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+            if "scheduler_state_dict" in checkpoint and self.scheduler:
+                self.scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+            if "scaler_state_dict" in checkpoint and self.scaler:
+                self.scaler.load_state_dict(checkpoint["scaler_state_dict"])
+        logger.info("Checkpoint loaded from %s (epoch=%d)", path, self.current_epoch)
+
+    # -- Optimizer / Scheduler factories -----------------------------------
+
+    def _create_optimizer(self):
+        cfg = self.config.training
+        lr = getattr(cfg, 'learning_rate', 1e-3)
+        wd = getattr(cfg, 'weight_decay', 1e-2)
+        name = getattr(cfg, 'optimizer', 'AdamW').lower()
+        if name == "adamw":
+            return torch.optim.AdamW(self.model.parameters(), lr=lr, weight_decay=wd)
+        elif name == "adam":
+            return torch.optim.Adam(self.model.parameters(), lr=lr, weight_decay=wd)
+        elif name == "sgd":
+            return torch.optim.SGD(self.model.parameters(), lr=lr, weight_decay=wd, momentum=0.9)
+        else:
+            raise ValueError(f"Unknown optimizer: {name}")
+
+    def _create_scheduler(self):
+        cfg = self.config.training
+        name = getattr(cfg, 'scheduler', '')
+        params = getattr(cfg, 'scheduler_params', {})
+        epochs = getattr(cfg, 'epochs', 100)
+        if not name:
+            return None
+        if name == "CosineAnnealingLR":
+            return torch.optim.lr_scheduler.CosineAnnealingLR(self.optimizer, **params)
+        elif name == "StepLR":
+            return torch.optim.lr_scheduler.StepLR(self.optimizer, **params)
+        elif name == "ReduceLROnPlateau":
+            return torch.optim.lr_scheduler.ReduceLROnPlateau(self.optimizer, **params)
+        elif name == "OneCycleLR":
+            steps = epochs * len(self.train_loader)
+            params.setdefault("total_steps", steps)
+            return torch.optim.lr_scheduler.OneCycleLR(self.optimizer, **params)
+        elif name == "CosineAnnealingWarmRestarts":
+            return torch.optim.lr_scheduler.CosineAnnealingWarmRestarts(self.optimizer, **params)
+        else:
+            logger.warning("Unknown scheduler: %s, no scheduler used.", name)
+            return None
+
+    # -- Freezing ----------------------------------------------------------
+
+    def apply_freezing(self):
+        """Apply layer freezing for transfer learning."""
+        cfg = self.config.training
+        method = getattr(cfg, 'freeze_method', 'none')
+        if method == "none":
+            return
+        # <<OPTIONAL_SLOT:freeze_layers>>
+        # Model-specific freezing logic.
+        # Example:
+        #   if method == "layers":
+        #       freeze_names = cfg.freeze_layers.split(",")
+        #       for name, param in self.model.named_parameters():
+        #           if any(fn in name for fn in freeze_names):
+        #               param.requires_grad = False
+        #   elif method == "ratio":
+        #       total = len(list(self.model.parameters()))
+        #       freeze_count = int(total * cfg.freeze_ratio)
+        #       for i, param in enumerate(self.model.parameters()):
+        #           if i < freeze_count:
+        #               param.requires_grad = False
+        logger.info("Freezing method: %s (no-op in base blueprint)", method)
+        # <</OPTIONAL_SLOT:freeze_layers>>

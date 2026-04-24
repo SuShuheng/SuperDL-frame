@@ -1,0 +1,20 @@
+# experiment_config.yaml
+# Experiment naming, output directories, and logging settings.
+
+name: experiment
+# Human-readable version tag.
+version: "0.1.0"
+# Root directory for experiment outputs.
+save_dir: experiments
+# Sub-directories (auto-expanded under save_dir/name/).
+log_dir: experiments/logs
+checkpoint_dir: experiments/checkpoints
+result_dir: experiments/results
+# Log training metrics every N steps.
+log_every_n_steps: 10
+# Run validation every N epochs (1.0 = every epoch).
+val_check_interval: 1.0
+# Keep top-K best checkpoints.
+save_top_k: 1
+# Save latest_model.pth after each epoch (for resume).
+save_latest: false

@@ -1,0 +1,101 @@
+"""Get Command Blueprint - Export config templates and documentation."""
+import os
+import typer
+
+get_app = typer.Typer(help="Export config files", hidden=True)
+
+
+@get_app.command()
+def run(
+    path: str = typer.Option("configs/base", "--path", help="Output directory"),
+):
+    """Export fully commented YAML config templates."""
+    os.makedirs(path, exist_ok=True)
+
+    templates = {
+        "model_config.yaml": (
+            "# model_config.yaml\n"
+            "# Model architecture configuration.\n\n"
+            "model:\n"
+            "  name: default\n"
+            "  # <<SLOT:model_yaml_template>>\n"
+            "  # <</SLOT:model_yaml_template>>\n"
+            "  input_shape: [224, 224]\n"
+            "  num_classes: 1\n"
+        ),
+        "training_config.yaml": (
+            "# training_config.yaml\n"
+            "# Training hyperparameters.\n\n"
+            "training:\n"
+            "  epochs: 100\n"
+            "  batch_size: 32\n"
+            "  learning_rate: 0.001\n"
+            "  weight_decay: 0.01\n"
+            "  optimizer: AdamW\n"
+            "  scheduler: CosineAnnealingLR\n"
+            "  scheduler_params: {}\n"
+            "  random_seed: 42\n"
+            "  device: auto\n"
+            "  num_workers: 8\n"
+            "  mixed_precision: false\n"
+            "  gradient_clip_val: 0.0\n"
+            "  accumulate_grad_batches: 1\n"
+            "  output_activation: sigmoid\n"
+            "  loss_type: bce\n"
+            "  pretrained_model_path: \"\"\n"
+            "  load_weights_only: false\n"
+            "  strict_load: false\n"
+        ),
+        "data_config.yaml": (
+            "# data_config.yaml\n"
+            "# Data loading and paths.\n\n"
+            "data:\n"
+            "  data_path: dataset/data\n"
+            "  label_path: dataset/label.csv\n"
+            "  batch_size: 32\n"
+            "  num_workers: 8\n"
+            "  pin_memory: true\n"
+            "  shuffle: true\n"
+            "  enable_memory_preload: true\n"
+            "  preload_batch_size: null\n"
+            "  preload_verbose: true\n"
+        ),
+        "experiment_config.yaml": (
+            "# experiment_config.yaml\n"
+            "# Experiment naming and output.\n\n"
+            "name: experiment\n"
+            "version: \"0.1.0\"\n"
+            "save_dir: experiments\n"
+            "log_dir: experiments/logs\n"
+            "checkpoint_dir: experiments/checkpoints\n"
+            "result_dir: experiments/results\n"
+            "log_every_n_steps: 10\n"
+            "val_check_interval: 1.0\n"
+            "save_top_k: 1\n"
+            "save_latest: false\n"
+        ),
+        "monitoring_config.yaml": (
+            "# monitoring_config.yaml\n"
+            "# Early stopping and model selection.\n\n"
+            "monitoring:\n"
+            "  early_stopping:\n"
+            "    enabled: true\n"
+            "    metric: val_loss\n"
+            "    mode: min\n"
+            "    patience: 10\n"
+            "    min_delta: 0.001\n"
+            "  model_selection:\n"
+            "    metric: val_loss\n"
+            "    mode: min\n"
+            "  predict_threshold: 0.5\n"
+            "  verbose: true\n"
+        ),
+    }
+
+    for filename, content in templates.items():
+        filepath = os.path.join(path, filename)
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(content)
+        typer.echo(f"Created: {filepath}")
+
+    typer.echo(f"\nAll templates exported to {path}/")

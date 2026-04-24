@@ -1,0 +1,21 @@
+# data_config.yaml
+# Data paths, loading, and optional memory preload settings.
+
+data:
+  # Root directory for training images.
+  data_path: dataset/data
+  # Label CSV path (headers: sample_id, label).
+  label_path: dataset/label.csv
+  # DataLoader batch size (overridden by training.batch_size if set).
+  batch_size: 32
+  # DataLoader worker processes. Auto-set to 0 when memory preload is active.
+  num_workers: 8
+  # Pin memory for faster GPU transfer.
+  pin_memory: true
+  # Shuffle training data.
+  shuffle: true
+
+  # Memory preload settings (only used when memory_preload module is enabled).
+  enable_memory_preload: true
+  preload_batch_size: null
+  preload_verbose: true

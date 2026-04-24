@@ -1,0 +1,16 @@
+{
+  "name": "superdl-frame",
+  "description": "Interactive model project scaffolding plugin. Collects model architecture and data preprocessing requirements, generates complete Python package projects with CLI, training, prediction, and optional Agent workflow.",
+  "version": "0.1.0",
+  "author": {
+    "name": "SuShuHeng"
+  },
+  "license": "Apache-2.0",
+  "keywords": [
+    "scaffold",
+    "model",
+    "training",
+    "medical-imaging",
+    "project-generator"
+  ]
+}

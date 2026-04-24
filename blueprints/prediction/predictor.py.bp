@@ -1,0 +1,203 @@
+"""
+Prediction Blueprint
+====================
+Unified predictor for single-model inference.
+"""
+import torch
+import os
+import json
+import logging
+import numpy as np
+import pandas as pd
+from typing import Dict, List, Optional, Tuple
+from tqdm import tqdm
+
+logger = logging.getLogger(__name__)
+
+
+class Predictor:
+    """Unified model predictor.
+
+    Handles checkpoint loading, config restoration, batch inference,
+    and result output (CSV + JSON summary).
+
+    Args:
+        config: Config object.
+        model: Trained model (nn.Module).
+        preprocessor: Preprocessor for input processing.
+        device: Target device string.
+    """
+
+    def __init__(self, config, model, preprocessor=None, device='auto'):
+        self.config = config
+        self.model = model
+        self.preprocessor = preprocessor
+        self.device = self._resolve_device(device)
+        self.model.to(self.device)
+        self.model.eval()
+
+    def _resolve_device(self, device):
+        if device == 'auto':
+            return 'cuda' if torch.cuda.is_available() else 'cpu'
+        return device
+
+    @classmethod
+    def from_checkpoint(cls, checkpoint_path, preprocessor=None, device='auto'):
+        """Load predictor from a checkpoint file (restores config snapshot)."""
+        # Use model_factory.load_model_from_checkpoint
+        from ..model.model_factory import load_model_from_checkpoint
+        model, config = load_model_from_checkpoint(checkpoint_path, device)
+        return cls(config, model, preprocessor, device)
+
+    def predict_single(self, image_path: str) -> Dict:
+        """Predict on a single image.
+
+        Returns dict with: image_path, probability, prediction, label (if available)
+        """
+        with torch.no_grad():
+            tensor = self.preprocessor.process_infer(image_path)
+            tensor = tensor.unsqueeze(0).to(self.device)
+
+            # <<CONDITIONAL_SLOT:predict_tta:tta>>
+            # TTA inference: generate augmented versions, average predictions
+            # Default: standard single-pass inference
+            output = self.model(tensor)
+            # <</CONDITIONAL_SLOT:predict_tta:tta>>
+
+            # Apply output activation
+            prob = self._apply_activation(output)
+
+        return {
+            'image_path': image_path,
+            'probability': prob.item(),
+        }
+
+    def predict_batch(
+        self,
+        image_paths: List[str],
+        labels: Optional[Dict[str, int]] = None,
+        verbose: bool = True,
+    ) -> pd.DataFrame:
+        """Predict on a batch of images.
+
+        Args:
+            image_paths: List of image file paths.
+            labels: Optional {image_path: label} dict for evaluation.
+            verbose: Show progress bar.
+
+        Returns:
+            DataFrame with columns: image_path, probability, prediction, label
+        """
+        results = []
+        iterator = tqdm(image_paths, desc="Predicting", disable=not verbose)
+
+        for path in iterator:
+            result = self.predict_single(path)
+
+            # Add label if available
+            if labels and path in labels:
+                result['label'] = labels[path]
+
+            # <<CONDITIONAL_SLOT:predict_postprocess:postprocessing>>
+            # Apply postprocessing if the postprocessing module is enabled
+            # Default: threshold at 0.5
+            result['prediction'] = int(result['probability'] >=
+                self.config.monitoring.predict_threshold)
+            # <</CONDITIONAL_SLOT:predict_postprocess:postprocessing>>
+
+            results.append(result)
+
+        return pd.DataFrame(results)
+
+    def _apply_activation(self, output: torch.Tensor) -> torch.Tensor:
+        """Apply configured output activation."""
+        activation = getattr(self.config.training, 'output_activation', 'sigmoid')
+        if activation == 'sigmoid':
+            return torch.sigmoid(output)
+        elif activation == 'softmax':
+            return torch.softmax(output, dim=-1)
+        return output
+
+    def save_results(
+        self,
+        df: pd.DataFrame,
+        output_dir: str,
+    ) -> Dict:
+        """Save prediction results to CSV, JSON summary, and confusion matrix.
+
+        Args:
+            df: Results DataFrame from predict_batch.
+            output_dir: Output directory path.
+
+        Returns:
+            Summary dict with metrics.
+        """
+        os.makedirs(output_dir, exist_ok=True)
+
+        # Save predictions CSV
+        csv_path = os.path.join(output_dir, 'predictions.csv')
+        df.to_csv(csv_path, index=False)
+        logger.info(f"Predictions saved to {csv_path}")
+
+        # Build summary
+        summary = {
+            'total_samples': len(df),
+            'positive_predictions': int(df['prediction'].sum()) if 'prediction' in df else 0,
+            'negative_predictions': int((df['prediction'] == 0).sum()) if 'prediction' in df else 0,
+            'mean_probability': float(df['probability'].mean()) if 'probability' in df else 0,
+        }
+
+        # Add metrics if labels available
+        if 'label' in df:
+            # <<SLOT:metrics_calculation>>
+            # Compute evaluation metrics (AUC, accuracy, F1, etc.)
+            from sklearn.metrics import (
+                roc_auc_score, accuracy_score, f1_score,
+                precision_score, recall_score, confusion_matrix
+            )
+            y_true = df['label'].values
+            y_prob = df['probability'].values
+            y_pred = df['prediction'].values
+
+            try:
+                auc = roc_auc_score(y_true, y_prob)
+            except ValueError:
+                auc = 0.0
+
+            summary.update({
+                'auc': float(auc),
+                'accuracy': float(accuracy_score(y_true, y_pred)),
+                'f1': float(f1_score(y_true, y_pred, zero_division=0)),
+                'precision': float(precision_score(y_true, y_pred, zero_division=0)),
+                'recall': float(recall_score(y_true, y_pred, zero_division=0)),
+            })
+
+            # Confusion matrix
+            cm = confusion_matrix(y_true, y_pred)
+            summary['confusion_matrix'] = cm.tolist()
+
+            # Save confusion matrix plot
+            try:
+                import matplotlib
+                matplotlib.use('Agg')
+                import matplotlib.pyplot as plt
+                fig, ax = plt.subplots(figsize=(6, 5))
+                im = ax.imshow(cm, cmap='Blues')
+                ax.set_xlabel('Predicted')
+                ax.set_ylabel('Actual')
+                ax.set_title('Confusion Matrix')
+                fig.colorbar(im)
+                fig.tight_layout()
+                fig.savefig(os.path.join(output_dir, 'confusion_matrix.png'), dpi=150)
+                plt.close(fig)
+            except ImportError:
+                pass
+            # <</SLOT:metrics_calculation>>
+
+        # Save JSON summary
+        json_path = os.path.join(output_dir, 'prediction_summary.json')
+        with open(json_path, 'w') as f:
+            json.dump(summary, f, indent=2)
+        logger.info(f"Summary saved to {json_path}")
+
+        return summary

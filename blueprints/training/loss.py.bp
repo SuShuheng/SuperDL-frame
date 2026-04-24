@@ -1,0 +1,260 @@
+"""Loss function factory for SuperDL framework.
+
+Provides a registry of loss functions and a create_criterion factory
+that reads config.training.loss_type to instantiate the correct loss.
+
+Built-in losses:
+    BCE, Focal, LabelSmoothingBCE, Dice, Tversky, FocalTversky, CombinedLoss
+
+Slots:
+    <<OPTIONAL_SLOT:loss_registry>> - Register additional custom losses
+"""
+
+import logging
+from typing import Dict, Callable, List, Optional
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+logger = logging.getLogger(__name__)
+
+
+class BCELoss(nn.Module):
+    """Binary Cross-Entropy loss with optional class weighting.
+
+    Args:
+        pos_weight: Optional weight for the positive class (scalar or tensor).
+    """
+
+    def __init__(self, pos_weight: Optional[torch.Tensor] = None):
+        super().__init__()
+        self.pos_weight = pos_weight
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        if self.pos_weight is not None:
+            return F.binary_cross_entropy_with_logits(pred, target, pos_weight=self.pos_weight)
+        return F.binary_cross_entropy_with_logits(pred, target)
+
+
+class FocalLoss(nn.Module):
+    """Focal Loss for addressing class imbalance.
+
+    FL(p_t) = -alpha_t * (1 - p_t)^gamma * log(p_t)
+
+    Args:
+        alpha: Balancing factor (default 0.25).
+        gamma: Focusing parameter (default 2.0).
+    """
+
+    def __init__(self, alpha: float = 0.25, gamma: float = 2.0):
+        super().__init__()
+        self.alpha = alpha
+        self.gamma = gamma
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        bce = F.binary_cross_entropy_with_logits(pred, target, reduction="none")
+        probs = torch.sigmoid(pred)
+        p_t = target * probs + (1 - target) * (1 - probs)
+        alpha_t = target * self.alpha + (1 - target) * (1 - self.alpha)
+        focal_weight = alpha_t * (1 - p_t) ** self.gamma
+        return (focal_weight * bce).mean()
+
+
+class LabelSmoothingBCE(nn.Module):
+    """Binary Cross-Entropy with label smoothing.
+
+    Args:
+        smoothing: Smoothing factor in [0, 1) (default 0.1).
+    """
+
+    def __init__(self, smoothing: float = 0.1):
+        super().__init__()
+        self.smoothing = smoothing
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        target = target * (1 - self.smoothing) + 0.5 * self.smoothing
+        return F.binary_cross_entropy_with_logits(pred, target)
+
+
+class DiceLoss(nn.Module):
+    """Dice loss for segmentation / binary classification.
+
+    Args:
+        smooth: Smoothing constant to avoid division by zero (default 1.0).
+    """
+
+    def __init__(self, smooth: float = 1.0):
+        super().__init__()
+        self.smooth = smooth
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        probs = torch.sigmoid(pred)
+        intersection = (probs * target).sum(dim=0)
+        union = probs.sum(dim=0) + target.sum(dim=0)
+        dice = (2.0 * intersection + self.smooth) / (union + self.smooth)
+        return 1.0 - dice.mean()
+
+
+class TverskyLoss(nn.Module):
+    """Tversky loss -- generalization of Dice with separate FP/FN weights.
+
+    Args:
+        alpha: Weight for false positives (default 0.5).
+        beta: Weight for false negatives (default 0.5).
+        smooth: Smoothing constant (default 1.0).
+    """
+
+    def __init__(self, alpha: float = 0.5, beta: float = 0.5, smooth: float = 1.0):
+        super().__init__()
+        self.alpha = alpha
+        self.beta = beta
+        self.smooth = smooth
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        probs = torch.sigmoid(pred)
+        tp = (probs * target).sum(dim=0)
+        fp = (probs * (1 - target)).sum(dim=0)
+        fn = ((1 - probs) * target).sum(dim=0)
+        tversky = (tp + self.smooth) / (
+            tp + self.alpha * fp + self.beta * fn + self.smooth
+        )
+        return 1.0 - tversky.mean()
+
+
+class FocalTverskyLoss(nn.Module):
+    """Focal Tversky loss -- applies focal modulation to the Tversky index.
+
+    Args:
+        gamma: Focusing parameter (default 1.0).
+        alpha: FP weight (default 0.5).
+        beta: FN weight (default 0.5).
+        smooth: Smoothing constant (default 1.0).
+    """
+
+    def __init__(self, gamma: float = 1.0, alpha: float = 0.5, beta: float = 0.5, smooth: float = 1.0):
+        super().__init__()
+        self.gamma = gamma
+        self.tversky = TverskyLoss(alpha=alpha, beta=beta, smooth=smooth)
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        tversky_index = 1.0 - self.tversky(pred, target)
+        return tversky_index ** self.gamma
+
+
+class CombinedLoss(nn.Module):
+    """Weighted combination of multiple loss functions.
+
+    Args:
+        losses: List of (weight, nn.Module) tuples.
+    """
+
+    def __init__(self, losses: List[tuple]):
+        super().__init__()
+        self.losses = losses
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        total = 0.0
+        for weight, loss_fn in self.losses:
+            total = total + weight * loss_fn(pred, target)
+        return total
+
+# =================================================================
+# Loss registry
+# =================================================================
+
+_LOSS_REGISTRY: Dict[str, Callable] = {
+    "bce": lambda cfg: _make_bce(cfg),
+    "focal": lambda cfg: FocalLoss(
+        alpha=float(getattr(cfg.training, 'focal_alpha', 0.25)),
+        gamma=float(getattr(cfg.training, 'focal_gamma', 2.0)),
+    ),
+    "bce_label_smoothing": lambda cfg: LabelSmoothingBCE(
+        smoothing=float(getattr(cfg.training, 'label_smoothing', 0.1)),
+    ),
+    "dice": lambda cfg: DiceLoss(
+        smooth=float(getattr(cfg.training, 'dice_smooth', 1.0)),
+    ),
+    "tversky": lambda cfg: TverskyLoss(
+        alpha=float(getattr(cfg.training, 'tversky_alpha', 0.5)),
+        beta=float(getattr(cfg.training, 'tversky_beta', 0.5)),
+        smooth=float(getattr(cfg.training, 'tversky_smooth', 1.0)),
+    ),
+    "focal_tversky": lambda cfg: FocalTverskyLoss(
+        gamma=float(getattr(cfg.training, 'focal_tversky_gamma', 1.0)),
+        alpha=float(getattr(cfg.training, 'tversky_alpha', 0.5)),
+        beta=float(getattr(cfg.training, 'tversky_beta', 0.5)),
+        smooth=float(getattr(cfg.training, 'tversky_smooth', 1.0)),
+    ),
+    "combined": lambda cfg: _make_combined(cfg),
+}
+
+# <<OPTIONAL_SLOT:loss_registry>>
+# Example: register a custom loss
+#   from my_project.losses import MyCustomLoss
+#   _LOSS_REGISTRY["my_custom"] = lambda cfg: MyCustomLoss(param=float(getattr(cfg.training, 'my_custom_param', 0.5)))
+# <</OPTIONAL_SLOT:loss_registry>>
+
+
+# =================================================================
+# Factory
+# =================================================================>
+
+
+def create_criterion(config) -> nn.Module:
+    """Instantiate a loss function from config.
+
+    Args:
+        config: Configuration object. Reads config.training.loss_type to
+            determine which loss to create.
+
+    Returns:
+        An nn.Module loss instance.
+
+    Raises:
+        ValueError: If the requested loss type is not registered.
+    """
+    loss_type = getattr(config.training, 'loss_type', 'bce').lower()
+
+    if loss_type not in _LOSS_REGISTRY:
+        available = ", ".join(sorted(_LOSS_REGISTRY.keys()))
+        raise ValueError(
+            f"Unknown loss_type '{ loss_type }'. Available: { available }"
+        )
+
+    criterion = _LOSS_REGISTRY[loss_type](config)
+    logger.info("Loss function created: %s", loss_type)
+    return criterion
+
+
+# =================================================================>
+# Internal helpers
+# ==================================================================
+
+
+def _make_bce(config) -> BCELoss:
+    """Create BCE loss with optional pos_weight from config."""
+    pos_weight_val = config.training.get("pos_weight", None)
+    if pos_weight_val is not None:
+        pos_weight = torch.tensor(float(pos_weight_val))
+    else:
+        pos_weight = None
+    return BCELoss(pos_weight=pos_weight)
+
+
+def _make_combined(config) -> CombinedLoss:
+    """Create CombinedLoss from config.training.combined_losses list."""
+    loss_specs = config.training.get("combined_losses", [])
+    if not loss_specs:
+        raise ValueError("combined_losses list is empty or missing from config")
+
+    losses = []
+    for spec in loss_specs:
+        name = spec["name"]
+        weight = float(spec.get("weight", 1.0))
+        if name not in _LOSS_REGISTRY:
+            raise ValueError(f"Unknown loss in combined_losses: {name}")
+        loss_fn = _LOSS_REGISTRY[name](config)
+        losses.append((weight, loss_fn))
+
+    return CombinedLoss(losses)

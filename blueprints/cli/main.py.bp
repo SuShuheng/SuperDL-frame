@@ -1,0 +1,28 @@
+"""CLI Main Blueprint - Entry point using Typer."""
+import typer
+from typing import Optional
+
+app = typer.Typer(
+    name="<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>>",
+    help="<<SLOT:project_description>>Model training and prediction CLI.<<SLOT:project_description>>",
+)
+
+from .train_cmd import train_app
+from .predict_cmd import predict_app
+from .get_cmd import get_app
+
+app.add_typer(train_app, name="train")
+app.add_typer(predict_app, name="pred")
+app.add_typer(get_app, name="get", hidden=True)
+
+@app.command()
+def version():
+    """Show version."""
+    from src import __version__
+    typer.echo(f"{__version__}")
+
+def run():
+    app()
+
+if __name__ == "__main__":
+    run()

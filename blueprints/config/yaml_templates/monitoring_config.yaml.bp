@@ -1,0 +1,22 @@
+# monitoring_config.yaml
+# Early stopping, model selection, and prediction thresholds.
+
+monitoring:
+  early_stopping:
+    enabled: true
+    # Metric to monitor (e.g. val_loss, val_auc, val_accuracy).
+    metric: val_loss
+    # min: stop when metric stops decreasing. max: stop when stops increasing.
+    mode: min
+    patience: 10
+    min_delta: 0.001
+
+  model_selection:
+    # Metric for selecting the best checkpoint.
+    metric: val_loss
+    mode: min
+
+  # Threshold for converting probabilities to binary predictions.
+  predict_threshold: 0.5
+  # Show tqdm progress bars during training.
+  verbose: true

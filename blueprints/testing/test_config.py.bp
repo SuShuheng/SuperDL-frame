@@ -1,0 +1,31 @@
+"""Config tests."""
+
+
+def test_default_config():
+    """Test default config initialization."""
+    from src.utils.config import Config
+
+    config = Config()
+    assert config.model.name == "default"
+    assert config.training.epochs == 100
+    assert config.monitoring.predict_threshold == 0.5
+
+
+def test_overrides():
+    """Test config override via apply_overrides."""
+    from src.utils.config import Config
+
+    config = Config()
+    config.apply_overrides(**{"training.epochs": 200})
+    assert config.training.epochs == 200
+
+
+def test_config_snapshot():
+    """Test config snapshot for checkpoint saving."""
+    from src.utils.config import Config
+
+    config = Config()
+    snapshot = config.config_snapshot()
+    assert "model" in snapshot
+    assert "training" in snapshot
+    assert snapshot["model"]["name"] == "default"

@@ -1,0 +1,19 @@
+---
+name: configs-runner
+description: Multi-threaded batch training execution.
+---
+
+# Configs Runner
+
+## Training Stages
+<<SLOT:training_stages>>
+Default: single-stage per model.
+
+## Execution
+1. Read config list from TXT file
+2. Run training concurrently (thread pool)
+3. Collect results
+4. Generate summary report
+
+## Commands
+<<SLOT:cli_command>> train --config {path}

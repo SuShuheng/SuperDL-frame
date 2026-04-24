@@ -1,0 +1,85 @@
+"""
+Runtime Output Blueprint
+========================
+Config display and training summary formatting.
+"""
+import logging
+from typing import Dict, Any, Optional
+
+logger = logging.getLogger(__name__)
+
+
+def display_config(config, sections: Optional[list] = None):
+    """Display configuration sections via logger.
+
+    Uses config.runtime_config_display_sections() if available.
+
+    Args:
+        config: Config object.
+        sections: Optional list of section names to display. None = all.
+    """
+    if not hasattr(config, 'runtime_config_display_sections'):
+        logger.info("Config display not available")
+        return
+
+    display_sections = config.runtime_config_display_sections()
+    for section_name, section_data in display_sections.items():
+        if sections and section_name not in sections:
+            continue
+        logger.info(f"--- {section_name} ---")
+        for key, value in section_data.items():
+            if isinstance(value, dict):
+                for sub_key, sub_value in value.items():
+                    logger.info(f"  {key}.{sub_key}: {sub_value}")
+            else:
+                logger.info(f"  {key}: {value}")
+
+
+def display_training_summary(summary: Dict[str, Any]):
+    """Display final training summary.
+
+    Args:
+        summary: Dict from ProgressTracker.get_summary().
+    """
+    logger.info("=" * 50)
+    logger.info("Training Summary")
+    logger.info("=" * 50)
+    logger.info(f"  Total Epochs: {summary.get('total_epochs', 'N/A')}")
+    logger.info(f"  Best Epoch: {summary.get('best_epoch', 'N/A')}")
+    best = summary.get('best_metric')
+    if best is not None:
+        logger.info(f"  Best Metric: {best:.6f}")
+    logger.info("=" * 50)
+
+
+def display_prediction_summary(results: list, output_dir: Optional[str] = None):
+    """Display prediction summary.
+
+    Args:
+        results: List of prediction result dicts.
+        output_dir: Optional directory to save summary.
+    """
+    if not results:
+        logger.info("No prediction results to display.")
+        return
+
+    n = len(results)
+    n_positive = sum(1 for r in results if r.get('prediction', 0) == 1)
+    n_negative = n - n_positive
+
+    logger.info(f"Prediction Summary: {n} samples")
+    logger.info(f"  Positive: {n_positive} ({100*n_positive/max(n,1):.1f}%)")
+    logger.info(f"  Negative: {n_negative} ({100*n_negative/max(n,1):.1f}%)")
+
+    if output_dir:
+        import json
+        import os
+        os.makedirs(output_dir, exist_ok=True)
+        summary_path = os.path.join(output_dir, "prediction_summary.json")
+        with open(summary_path, "w") as f:
+            json.dump({
+                "total": n,
+                "positive": n_positive,
+                "negative": n_negative,
+            }, f, indent=2)
+        logger.info(f"Summary saved to {summary_path}")

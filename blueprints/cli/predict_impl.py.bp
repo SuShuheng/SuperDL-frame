@@ -1,0 +1,73 @@
+"""Predict Implementation Blueprint.
+
+Orchestrates the prediction pipeline: config loading, model loading,
+batch prediction, and result output.
+"""
+import os
+import glob
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+def dispatch_prediction(
+    config_path=None,
+    model_path=None,
+    data_path="dataset/data",
+    output_dir="output",
+    verbose=False,
+):
+    """Run the prediction pipeline.
+
+    Args:
+        config_path: Path to config YAML directory or file.
+        model_path: Path to checkpoint .pth file (alternative to config).
+        data_path: Directory containing input images.
+        output_dir: Directory for prediction output files.
+        verbose: Enable verbose output.
+    """
+    # <<SLOT:preprocessor_setup_predict>>
+    # Set up the preprocessor for prediction.
+    # Example:
+    #   from src.utils.config import load_config
+    #   config = load_config(config_path) if config_path else Config()
+    #   from src.data.preprocessing import BasePreprocessor
+    #   preprocessor = BasePreprocessor(config)
+    raise NotImplementedError("Preprocessor setup for prediction must be provided via SLOT")
+    # <</SLOT:preprocessor_setup_predict>>
+
+    # Load predictor -- model comes from checkpoint
+    from src.prediction.predictor import Predictor
+
+    if model_path:
+        predictor = Predictor.from_checkpoint(
+            checkpoint_path=model_path,
+            preprocessor=preprocessor,
+        )
+    elif config_path:
+        from src.utils.config import load_config
+        config = load_config(config_path)
+        from src.model.model_factory import create_model
+        model = create_model(config)
+        predictor = Predictor(config, model, preprocessor=preprocessor)
+    else:
+        raise ValueError("--config or --model is required")
+
+    # Discover input images
+    image_paths = []
+    for ext in ("*.png", "*.jpg", "*.jpeg", "*.tif"):
+        image_paths.extend(glob.glob(os.path.join(data_path, ext)))
+    image_paths.sort()
+
+    if not image_paths:
+        logger.warning("No images found in %s", data_path)
+        return
+
+    logger.info("Found %d images in %s", len(image_paths), data_path)
+
+    # Run prediction
+    results_df = predictor.predict_batch(image_paths, verbose=verbose)
+
+    # Save results
+    predictor.save_results(results_df, output_dir)
+    logger.info("Results saved to %s", output_dir)

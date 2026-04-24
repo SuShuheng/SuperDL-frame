@@ -1,0 +1,91 @@
+"""
+Metrics Blueprint
+=================
+Classification metrics computation (accuracy, precision, recall, F1, AUC).
+"""
+import numpy as np
+from typing import Dict, Optional
+
+
+def compute_classification_metrics(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    y_prob: Optional[np.ndarray] = None,
+) -> Dict[str, float]:
+    """Compute standard binary classification metrics.
+
+    Args:
+        y_true: Ground truth labels (0 or 1).
+        y_pred: Predicted labels (0 or 1).
+        y_prob: Predicted probabilities (0.0 to 1.0). Optional, needed for AUC.
+
+    Returns:
+        Dict of metric_name -> value.
+    """
+    y_true = np.asarray(y_true).flatten()
+    y_pred = np.asarray(y_pred).flatten()
+
+    metrics = {}
+
+    # Confusion matrix components
+    tp = int(((y_pred == 1) & (y_true == 1)).sum())
+    fp = int(((y_pred == 1) & (y_true == 0)).sum())
+    fn = int(((y_pred == 0) & (y_true == 1)).sum())
+    tn = int(((y_pred == 0) & (y_true == 0)).sum())
+
+    # Accuracy
+    metrics["accuracy"] = float((y_true == y_pred).mean())
+
+    # Precision
+    metrics["precision"] = float(tp / (tp + fp + 1e-8))
+
+    # Recall (Sensitivity)
+    metrics["recall"] = float(tp / (tp + fn + 1e-8))
+
+    # F1 Score
+    p, r = metrics["precision"], metrics["recall"]
+    metrics["f1"] = float(2 * p * r / (p + r + 1e-8))
+
+    # Specificity
+    metrics["specificity"] = float(tn / (tn + fp + 1e-8))
+
+    # AUC (requires probabilities)
+    if y_prob is not None:
+        y_prob = np.asarray(y_prob).flatten()
+        try:
+            from sklearn.metrics import roc_auc_score
+            metrics["auc"] = float(roc_auc_score(y_true, y_prob))
+        except (ImportError, ValueError):
+            pass
+
+    # <<SLOT:metrics_calculation>>
+    # Additional metrics specific to the project.
+    # Example: add custom metrics like MCC, Cohen's Kappa, etc.
+    # <</SLOT:metrics_calculation>>
+
+    return metrics
+
+
+def compute_confusion_matrix(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    num_classes: int = 2,
+) -> np.ndarray:
+    """Compute confusion matrix.
+
+    Args:
+        y_true: Ground truth labels.
+        y_pred: Predicted labels.
+        num_classes: Number of classes.
+
+    Returns:
+        Confusion matrix of shape (num_classes, num_classes).
+    """
+    y_true = np.asarray(y_true).flatten()
+    y_pred = np.asarray(y_pred).flatten()
+    cm = np.zeros((num_classes, num_classes), dtype=int)
+    for t, p in zip(y_true, y_pred):
+        t_idx = min(int(t), num_classes - 1)
+        p_idx = min(int(p), num_classes - 1)
+        cm[t_idx][p_idx] += 1
+    return cm

@@ -1,0 +1,24 @@
+"""Predict Command Blueprint."""
+import typer
+from typing import Optional
+
+predict_app = typer.Typer(help="Run predictions")
+
+
+@predict_app.command()
+def run(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="Config directory"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="Checkpoint path"),
+    data: str = typer.Option("dataset/data", "--data", "-d", help="Data directory"),
+    output: str = typer.Option("output", "--output", "-o", help="Output directory"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+):
+    """Run model prediction."""
+    from .predict_impl import dispatch_prediction
+    dispatch_prediction(
+        config_path=config,
+        model_path=model,
+        data_path=data,
+        output_dir=output,
+        verbose=verbose,
+    )

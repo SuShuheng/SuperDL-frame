@@ -1,0 +1,15 @@
+---
+name: exp-review
+description: Call reviewer agent to analyze experiments.
+---
+
+# Experiment Review
+
+## Flow
+1. Scan experiments/ for completed training
+2. Extract metrics from training_summary.json
+3. Call reviewer agent for analysis
+4. Save review report
+
+## Metrics
+<<SLOT:metric_names>>

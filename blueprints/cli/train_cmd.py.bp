@@ -1,0 +1,18 @@
+"""Train Command Blueprint."""
+import typer
+from typing import Optional
+
+train_app = typer.Typer(help="Train the model")
+
+@train_app.command()
+def run(
+    config: str = typer.Option("configs/base", "--config", "-c", help="Config directory"),
+    verbose: bool = typer.Option(False, "--verbose", "-v"),
+    resume: bool = typer.Option(False, "--resume"),
+    experiment_name: Optional[str] = typer.Option(None, "--experiment-name"),
+    # <<OPTIONAL_SLOT:train_extra_options>>
+    # <</OPTIONAL_SLOT:train_extra_options>>
+):
+    """Run model training."""
+    from .train_impl import dispatch_training
+    dispatch_training(config_path=config, verbose=verbose, resume=resume, experiment_name=experiment_name)

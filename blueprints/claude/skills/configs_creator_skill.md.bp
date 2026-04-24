@@ -1,0 +1,18 @@
+---
+name: configs-creator
+description: Batch config generation from TSV/JSON.
+---
+
+# Configs Creator
+
+Generates experiment config directories from batch specifications.
+
+## Template Fields
+<<SLOT:model_config_fields>>
+
+## Input Formats
+- TSV: tab-separated parameter rows
+- JSON: array of config override objects
+
+## Output
+configs/<experiment_name>/ with model_config.yaml, training_config.yaml, etc.

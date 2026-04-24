@@ -1,0 +1,105 @@
+"""
+Postprocessing Blueprint
+========================
+Optional post-processing for prediction results.
+"""
+import numpy as np
+from typing import Dict, List, Optional
+
+
+class Postprocessor:
+    """Post-processing for prediction outputs.
+
+    Provides threshold optimization, patient-level aggregation,
+    and extensible custom processing via SLOT.
+    """
+
+    def __init__(self, config=None):
+        self.config = config
+        self.threshold = 0.5
+        if config is not None:
+            self.threshold = getattr(
+                getattr(config, 'monitoring', None), 'predict_threshold', 0.5
+            )
+
+    def apply_threshold(self, probability: float, threshold: float = None) -> int:
+        """Convert probability to binary prediction."""
+        t = threshold if threshold is not None else self.threshold
+        return int(probability >= t)
+
+    def optimize_threshold(
+        self,
+        probabilities: List[float],
+        labels: List[int],
+        metric: str = 'f1',
+    ) -> float:
+        """Find optimal threshold by grid search.
+
+        Args:
+            probabilities: Predicted probabilities.
+            labels: True labels.
+            metric: Optimization target ('f1', 'accuracy', 'youden').
+
+        Returns:
+            Optimal threshold value.
+        """
+        from sklearn.metrics import f1_score, accuracy_score
+
+        best_score = 0.0
+        best_threshold = 0.5
+
+        for t in np.arange(0.1, 0.9, 0.01):
+            preds = [int(p >= t) for p in probabilities]
+            if metric == 'f1':
+                score = f1_score(labels, preds, zero_division=0)
+            elif metric == 'accuracy':
+                score = accuracy_score(labels, preds)
+            elif metric == 'youden':
+                # Youden's J statistic (sensitivity + specificity - 1)
+                tp = sum(1 for p, l in zip(preds, labels) if p == 1 and l == 1)
+                tn = sum(1 for p, l in zip(preds, labels) if p == 0 and l == 0)
+                pos = sum(labels)
+                neg = len(labels) - pos
+                sensitivity = tp / pos if pos > 0 else 0
+                specificity = tn / neg if neg > 0 else 0
+                score = sensitivity + specificity - 1
+            else:
+                raise ValueError(f"Unknown metric: {metric}")
+
+            if score > best_score:
+                best_score = score
+                best_threshold = t
+
+        return float(best_threshold)
+
+    def aggregate_patient_level(
+        self,
+        sample_predictions: Dict[str, List[float]],
+        method: str = 'mean',
+    ) -> Dict[str, float]:
+        """Aggregate image-level predictions to patient-level.
+
+        Args:
+            sample_predictions: {patient_id: [prob1, prob2, ...]}
+            method: 'mean', 'max', or 'vote'.
+
+        Returns:
+            {patient_id: aggregated_probability}
+        """
+        result = {}
+        for patient_id, probs in sample_predictions.items():
+            probs = np.array(probs)
+            if method == 'mean':
+                result[patient_id] = float(probs.mean())
+            elif method == 'max':
+                result[patient_id] = float(probs.max())
+            elif method == 'vote':
+                result[patient_id] = float((probs > 0.5).mean())
+            else:
+                raise ValueError(f"Unknown aggregation method: {method}")
+        return result
+
+    # <<OPTIONAL_SLOT:postprocess_logic>>
+    # Custom post-processing logic.
+    # Example: NMS for detection, region filtering, clinical rules.
+    # <</OPTIONAL_SLOT:postprocess_logic>>

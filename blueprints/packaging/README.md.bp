@@ -1,0 +1,3 @@
+# <<SLOT:project_package_name>>Project<<SLOT:project_package_name>>
+## Setup: pip install -e .
+## Train: <<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> train --config configs/base

@@ -1,0 +1,170 @@
+"""
+Data Splitting Blueprint
+========================
+Patient-level stratified splitting with CSV export/import.
+Extracted from btvit-cli's EnhancedDataSplitter.
+
+Supports: stratified, random, cv, csv_direct, csv_resplit.
+"""
+import os
+import json
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import StratifiedShuffleSplit, train_test_split
+from typing import Dict, List, Tuple, Optional
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class DataSplitter:
+    """Stratified patient-level data splitting.
+
+    Ensures no data leakage: all samples from the same patient
+    remain in the same split.
+
+    Args:
+        config: Config object with train_split parameters.
+    """
+
+    def __init__(self, config):
+        self.config = config
+        split_cfg = config.train_split
+        self.method = getattr(split_cfg, 'method', 'stratified')
+        self.train_ratio = getattr(split_cfg, 'train_ratio', 0.75)
+        self.val_ratio = getattr(split_cfg, 'val_ratio', 0.15)
+        self.test_ratio = getattr(split_cfg, 'test_ratio', 0.10)
+        self.random_seed = getattr(split_cfg, 'random_seed', 42)
+
+    def split(
+        self,
+        patient_ids: List[str],
+        labels: List[int],
+    ) -> Dict[str, List[str]]:
+        """Split patient IDs into train/val/test sets.
+
+        Args:
+            patient_ids: List of unique patient identifiers.
+            labels: Corresponding labels for stratification.
+
+        Returns:
+            Dict with keys 'train', 'val', 'test' containing
+            lists of patient IDs.
+        """
+        ids = np.array(patient_ids)
+        y = np.array(labels)
+
+        if self.method == "stratified":
+            return self._stratified_split(ids, y)
+        elif self.method == "random":
+            return self._random_split(ids)
+        elif self.method == "cv":
+            return self._cv_split(ids, y)
+        else:
+            raise ValueError(f"Unknown split method: {self.method}")
+
+    def _stratified_split(
+        self, ids: np.ndarray, y: np.ndarray
+    ) -> Dict[str, List[str]]:
+        """Stratified split preserving label proportions."""
+        remaining_test = self.test_ratio + self.val_ratio
+        train_ids, temp_ids, train_y, temp_y = train_test_split(
+            ids, y,
+            test_size=remaining_test,
+            stratify=y,
+            random_state=self.random_seed,
+        )
+
+        if self.test_ratio > 0 and len(temp_ids) > 1:
+            test_frac = self.test_ratio / remaining_test
+            val_ids, test_ids, val_y, test_y_out = train_test_split(
+                temp_ids, temp_y,
+                test_size=test_frac,
+                stratify=temp_y,
+                random_state=self.random_seed + 1,
+            )
+        else:
+            val_ids = temp_ids
+            test_ids = np.array([])
+
+        return {
+            "train": train_ids.tolist(),
+            "val": val_ids.tolist(),
+            "test": test_ids.tolist() if len(test_ids) else [],
+        }
+
+    def _random_split(self, ids: np.ndarray) -> Dict[str, List[str]]:
+        """Simple random split without stratification."""
+        n = len(ids)
+        indices = np.random.RandomState(self.random_seed).permutation(n)
+
+        n_train = int(n * self.train_ratio)
+        n_val = int(n * self.val_ratio)
+
+        return {
+            "train": ids[indices[:n_train]].tolist(),
+            "val": ids[indices[n_train:n_train + n_val]].tolist(),
+            "test": ids[indices[n_train + n_val:]].tolist(),
+        }
+
+    def _cv_split(
+        self, ids: np.ndarray, y: np.ndarray
+    ) -> Dict[str, List[str]]:
+        """K-fold cross-validation split (returns first fold)."""
+        n_folds = getattr(self.config.train_split, 'cv_folds', 5)
+        sss = StratifiedShuffleSplit(
+            n_splits=1,
+            test_size=1.0 / n_folds,
+            random_state=self.random_seed,
+        )
+        train_idx, val_idx = next(sss.split(ids, y))
+        return {
+            "train": ids[train_idx].tolist(),
+            "val": ids[val_idx].tolist(),
+            "test": [],
+        }
+
+    def export_split(
+        self,
+        split_result: Dict[str, List[str]],
+        output_dir: str,
+        filename: str = "train_split.csv",
+    ):
+        """Export split result to CSV for reproducibility.
+
+        Args:
+            split_result: Dict from split() with train/val/test lists.
+            output_dir: Directory to write the CSV.
+            filename: Output filename.
+        """
+        os.makedirs(output_dir, exist_ok=True)
+        rows = []
+        for split_name, patient_ids in split_result.items():
+            for pid in patient_ids:
+                rows.append({"patient_id": pid, "split": split_name})
+        df = pd.DataFrame(rows)
+        filepath = os.path.join(output_dir, filename)
+        df.to_csv(filepath, index=False)
+        logger.info(f"Split info exported to {filepath}")
+
+    def load_split(self, csv_path: str) -> Dict[str, List[str]]:
+        """Load a previously exported split from CSV.
+
+        Args:
+            csv_path: Path to train_split.csv.
+
+        Returns:
+            Dict with 'train', 'val', 'test' keys.
+        """
+        df = pd.read_csv(csv_path)
+        result = {"train": [], "val": [], "test": []}
+        for _, row in df.iterrows():
+            split_name = row["split"]
+            if split_name in result:
+                result[split_name].append(row["patient_id"])
+        logger.info(
+            f"Loaded split from {csv_path}: "
+            f"train={len(result['train'])}, val={len(result['val'])}, "
+            f"test={len(result['test'])}"
+        )
+        return result

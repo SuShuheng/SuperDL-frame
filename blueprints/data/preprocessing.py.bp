@@ -1,0 +1,132 @@
+"""
+Preprocessing Blueprint
+========================
+BasePreprocessor protocol with shared core, train-specific, and
+infer-specific processing methods. TTA is handled by a separate
+augmentation module, NOT by the preprocessor.
+
+Generated projects will replace slots with user-specified preprocessing.
+"""
+import torch
+import numpy as np
+from typing import Optional, Tuple, List
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class BasePreprocessor:
+    """Base preprocessor protocol.
+
+    Subclasses must implement at least ``process()`` for the shared core
+    preprocessing pipeline. ``process_train()`` and ``process_infer()``
+    delegate to ``process()`` by default and can be overridden for
+    stage-specific transforms.
+
+    Args:
+        config: Config object with model/data parameters.
+    """
+
+    def __init__(self, config):
+        self.config = config
+        # <<SLOT:preprocessing_init>>
+        # User preprocessing initialization code.
+        # Example: self.patch_size = tuple(config.model.patch_size)
+        #          self.normalize = True
+        #          self.target_size = tuple(config.model.input_shape)
+        # <</SLOT:preprocessing_init>>
+
+    # -- Shared core ---------------------------------------------------------
+
+    def load_image(self, image_path: str) -> np.ndarray:
+        """Load an image from disk.
+
+        Default implementation uses PIL. Override for custom loading
+        (e.g. DICOM, NIfTI, multi-channel).
+
+        Args:
+            image_path: Path to image file.
+
+        Returns:
+            numpy array of shape (H, W) or (H, W, C).
+        """
+        from PIL import Image
+        img = Image.open(image_path)
+        return np.array(img)
+
+    def process(self, image_path: str) -> torch.Tensor:
+        """Shared core preprocessing: image path -> model input tensor.
+
+        This is the primary method to override.
+
+        Args:
+            image_path: Path to the image file.
+
+        Returns:
+            Tensor ready for model input.
+        """
+        image = self.load_image(image_path)
+
+        # <<SLOT:preprocessing_shared>>
+        # User shared preprocessing pipeline.
+        # Example (patch-based):
+        #   image = self.normalize_image(image)
+        #   patches = self.crop_to_patches(image)
+        #   return torch.tensor(patches, dtype=torch.float32)
+        #
+        # Example (resize-based):
+        #   image = self.resize(image, self.target_size)
+        #   image = self.normalize_image(image)
+        #   tensor = torch.tensor(image, dtype=torch.float32)
+        #   return tensor.unsqueeze(0)  # add channel dim
+        raise NotImplementedError("Subclasses must implement process()")
+        # <</SLOT:preprocessing_shared>>
+
+    # -- Stage-specific ------------------------------------------------------
+
+    def process_train(self, image_path: str) -> torch.Tensor:
+        """Training preprocessing = shared core + augmentation.
+
+        Override to add train-only transforms (random flip, crop, etc.).
+        Default delegates to process() without augmentation.
+        """
+        return self.process(image_path)
+
+    def process_infer(self, image_path: str) -> torch.Tensor:
+        """Inference preprocessing = shared core only (no augmentation).
+
+        Override only if inference needs special handling.
+        """
+        return self.process(image_path)
+
+    # -- Optional label loading ----------------------------------------------
+
+    # <<OPTIONAL_SLOT:label_loading>>
+    # Optional label loading logic.
+    # Example:
+    #   def load_labels(self, label_path: str) -> dict:
+    #       import pandas as pd
+    #       df = pd.read_csv(label_path)
+    #       return dict(zip(df['patient_id'], df['label']))
+    # <</OPTIONAL_SLOT:label_loading>>
+
+    # -- Utility methods (commonly used) -------------------------------------
+
+    def normalize_image(self, image: np.ndarray) -> np.ndarray:
+        """Normalize pixel values to [0, 1] or standardized range."""
+        image = image.astype(np.float32)
+        min_val, max_val = image.min(), image.max()
+        if max_val > 1.0:
+            image = (image - min_val) / (max_val - min_val + 1e-8)
+        return image
+
+    def resize(
+        self, image: np.ndarray, target_size: Tuple[int, int]
+    ) -> np.ndarray:
+        """Resize image to target (H, W)."""
+        from PIL import Image as PILImage
+        pil_img = PILImage.fromarray(image)
+        pil_img = pil_img.resize(
+            (target_size[1], target_size[0]), PILImage.BILINEAR
+        )
+        return np.array(pil_img)

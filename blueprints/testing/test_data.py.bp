@@ -1,0 +1,38 @@
+"""Tests for data modules."""
+import os
+import tempfile
+import numpy as np
+from PIL import Image
+
+
+def test_splitting():
+    """Test data splitter."""
+    from src.data.splitting import DataSplitter
+    from src.utils.config import Config
+
+    config = Config()
+    config.train_split.method = "stratified"
+    config.train_split.train_ratio = 0.6
+    config.train_split.val_ratio = 0.2
+    config.train_split.test_ratio = 0.2
+
+    splitter = DataSplitter(config)
+    ids = [f"patient_{i:03d}" for i in range(100)]
+    labels = [0] * 50 + [1] * 50
+    result = splitter.split(ids, labels)
+
+    assert "train" in result
+    assert "val" in result
+    assert "test" in result
+    assert len(result["train"]) > 0
+
+
+def test_early_stopping():
+    """Test EarlyStopping with __call__ interface."""
+    from src.training.early_stopping import EarlyStopping
+
+    es = EarlyStopping(patience=3, mode="min")
+    assert not es(1.0)   # first call, sets best
+    assert not es(1.1)   # counter=1
+    assert not es(1.2)   # counter=2
+    assert es(1.3)       # counter=3 == patience -> stop

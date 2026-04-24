@@ -1,0 +1,91 @@
+"""
+Logger Blueprint
+================
+File handler (timestamped) + Rich console handler.
+"""
+import logging
+import os
+from datetime import datetime
+from typing import Optional, Dict
+
+
+class Logger:
+    """Dual-output logger with file and optional Rich console handler.
+
+    Args:
+        name: Logger name (usually module __name__).
+        log_dir: Directory for timestamped log files. None = no file logging.
+        level: Logging level.
+        console: Whether to add console handler.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        log_dir: Optional[str] = None,
+        level: int = logging.INFO,
+        console: bool = True,
+    ):
+        self.logger = logging.getLogger(name)
+        self.logger.setLevel(level)
+        self.logger.handlers.clear()
+
+        # File handler with timestamp
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            fh = logging.FileHandler(
+                os.path.join(log_dir, f"{timestamp}.log"),
+                encoding="utf-8",
+            )
+            fh.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+            )
+            self.logger.addHandler(fh)
+
+        # Console handler (Rich if available)
+        if console:
+            try:
+                from rich.logging import RichHandler
+                ch = RichHandler(rich_tracebacks=True, show_time=True)
+                ch.setLevel(level)
+            except ImportError:
+                ch = logging.StreamHandler()
+                ch.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+            self.logger.addHandler(ch)
+
+    def info(self, msg: str):
+        self.logger.info(msg)
+
+    def debug(self, msg: str):
+        self.logger.debug(msg)
+
+    def warning(self, msg: str):
+        self.logger.warning(msg)
+
+    def error(self, msg: str):
+        self.logger.error(msg)
+
+    def flush(self):
+        for handler in self.logger.handlers:
+            handler.flush()
+
+    def log_metrics(self, metrics: Dict[str, float], prefix: str = ""):
+        """Log a dict of metrics as key=value lines."""
+        for key, value in metrics.items():
+            if isinstance(value, float):
+                self.info(f"{prefix}{key}: {value:.6f}")
+            else:
+                self.info(f"{prefix}{key}: {value}")
+
+    # <<OPTIONAL_SLOT:logger_box_config>>
+    # Rich box-formatted config display.
+    # Example:
+    #   from rich.console import Console
+    #   from rich.panel import Panel
+    #   def log_config_box(self, config_sections: dict):
+    #       console = Console()
+    #       for title, data in config_sections.items():
+    #           text = "\n".join(f"  {k}: {v}" for k, v in data.items())
+    #           console.print(Panel(text, title=title, expand=False))
+    # <</OPTIONAL_SLOT:logger_box_config>>

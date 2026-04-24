@@ -1,0 +1,17 @@
+---
+name: train-workflow
+description: Plan->Config->Train->Review->Archive cycle.
+---
+
+# Train Workflow
+
+## Steps
+1. Plan: Define training strategy per model
+2. Config: Generate YAML configs
+3. Train: Execute <<SLOT:cli_command>> train for each model
+4. Review: Analyze results via reviewer agent
+5. Archive: Move completed experiments
+
+## Per-Model Training
+<<SLOT:model_names>>
+Each model trained independently with its own config.

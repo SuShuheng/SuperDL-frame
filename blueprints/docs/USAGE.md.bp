@@ -1,0 +1,5 @@
+# Usage
+## Train
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> train --config configs/base --verbose
+## Predict
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> pred --config configs/base --data dataset/data --output output

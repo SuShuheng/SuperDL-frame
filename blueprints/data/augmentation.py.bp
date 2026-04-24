@@ -1,0 +1,186 @@
+"""
+Augmentation Blueprint
+======================
+Train augmentation pipeline and TTA (Test-Time Augmentation) pipeline.
+
+TTA is independent from the Preprocessor (single responsibility).
+TTAPipeline calls preprocessor.process_infer() for the base tensor,
+then applies augmentations.
+
+Optional module: only included when user selects augmentation or tta.
+"""
+import torch
+import torch.nn.functional as F
+import numpy as np
+from typing import List, Optional, Dict, Any, Callable
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class AugmentationPipeline:
+    """Train-time augmentation pipeline.
+
+    Applies a sequence of transforms to training tensors.
+    Transforms are defined in config and resolved by name.
+
+    Args:
+        config: Config with augmentation parameters.
+    """
+
+    def __init__(self, config=None):
+        self.config = config
+        self.transforms: List[Callable] = []
+        # <<SLOT:augmentation_init>>
+        # User augmentation pipeline initialization.
+        # Example:
+        #   self.transforms = [
+        #       RandomHorizontalFlip(p=0.5),
+        #       RandomVerticalFlip(p=0.5),
+        #       RandomRotation(degrees=15),
+        #       ColorJitter(brightness=0.1, contrast=0.1),
+        #   ]
+        # <</SLOT:augmentation_init>>
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        """Apply all transforms sequentially.
+
+        Args:
+            tensor: Input tensor from preprocessor.
+
+        Returns:
+            Augmented tensor.
+        """
+        for transform in self.transforms:
+            tensor = transform(tensor)
+        return tensor
+
+
+class TTAPipeline:
+    """Test-Time Augmentation pipeline.
+
+    Generates multiple augmented versions of an input tensor,
+    runs inference on each, and aggregates predictions.
+
+    TTA calls ``preprocessor.process_infer()`` to get the base tensor,
+    then applies N augmentations. The caller (predictor) averages the
+    model outputs across all augmented versions.
+
+    Args:
+        config: Config with TTA parameters.
+    """
+
+    def __init__(self, config=None):
+        self.config = config
+        tta_cfg = getattr(
+            getattr(config, 'training', None), 'tta', None
+        )
+        self.num_augmentations = getattr(tta_cfg, 'num_augmentations', 5) if tta_cfg else 5
+        self.transforms: List[Callable] = []
+        # <<SLOT:tta_init>>
+        # User TTA transforms initialization.
+        # Example:
+        #   self.transforms = [
+        #       lambda x: torch.flip(x, [-1]),           # horizontal flip
+        #       lambda x: torch.flip(x, [-2]),           # vertical flip
+        #       lambda x: x * (1 + 0.05 * torch.randn_like(x)),  # noise
+        #   ]
+        # <</SLOT:tta_init>>
+
+    def generate_augmented(
+        self, base_tensor: torch.Tensor
+    ) -> List[torch.Tensor]:
+        """Generate augmented versions of a tensor.
+
+        Args:
+            base_tensor: Preprocessed tensor from preprocessor.process_infer().
+
+        Returns:
+            List of augmented tensors (including the original).
+        """
+        augmented = [base_tensor]
+        for transform in self.transforms:
+            try:
+                aug = transform(base_tensor)
+                augmented.append(aug)
+            except Exception as e:
+                logger.warning(f"TTA transform failed: {e}")
+        return augmented
+
+    def aggregate_predictions(
+        self, predictions: List[torch.Tensor], method: str = "mean"
+    ) -> torch.Tensor:
+        """Aggregate predictions from multiple augmented inputs.
+
+        Args:
+            predictions: List of prediction tensors.
+            method: Aggregation method ('mean', 'max', 'vote').
+
+        Returns:
+            Aggregated prediction tensor.
+        """
+        stacked = torch.stack(predictions)
+        if method == "mean":
+            return stacked.mean(dim=0)
+        elif method == "max":
+            return stacked.max(dim=0).values
+        elif method == "vote":
+            # Binary vote: average of rounded predictions
+            return (stacked > 0.5).float().mean(dim=0)
+        else:
+            raise ValueError(f"Unknown aggregation method: {method}")
+
+
+# -- Common augmentation transforms -----------------------------------------
+
+class RandomHorizontalFlip:
+    """Randomly flip tensor horizontally."""
+
+    def __init__(self, p: float = 0.5):
+        self.p = p
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        if torch.rand(1).item() < self.p:
+            return torch.flip(tensor, [-1])
+        return tensor
+
+
+class RandomVerticalFlip:
+    """Randomly flip tensor vertically."""
+
+    def __init__(self, p: float = 0.5):
+        self.p = p
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        if torch.rand(1).item() < self.p:
+            return torch.flip(tensor, [-2])
+        return tensor
+
+
+class GaussianNoise:
+    """Add random Gaussian noise."""
+
+    def __init__(self, std_min: float = 0.01, std_max: float = 0.03):
+        self.std_min = std_min
+        self.std_max = std_max
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        std = np.random.uniform(self.std_min, self.std_max)
+        return tensor + std * torch.randn_like(tensor)
+
+
+class BrightnessContrast:
+    """Adjust brightness and contrast."""
+
+    def __init__(
+        self,
+        brightness_range: tuple = (0.9, 1.1),
+        contrast_range: tuple = (0.9, 1.1),
+    ):
+        self.brightness_range = brightness_range
+        self.contrast_range = contrast_range
+
+    def __call__(self, tensor: torch.Tensor) -> torch.Tensor:
+        b = np.random.uniform(*self.brightness_range)
+        c = np.random.uniform(*self.contrast_range)
+        return tensor * c + (b - 1.0)

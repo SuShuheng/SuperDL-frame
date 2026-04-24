@@ -1,0 +1,38 @@
+"""Training tests."""
+import torch
+
+
+def test_losses():
+    """Test that all loss functions produce scalar output."""
+    from src.utils.config import Config
+    from src.training.loss import create_criterion
+
+    c = Config()
+    for loss_type in ["bce", "focal", "dice", "tversky"]:
+        c.training.loss_type = loss_type
+        criterion = create_criterion(c)
+        pred = torch.randn(4, 1)
+        target = torch.randint(0, 2, (4, 1)).float()
+        loss = criterion(pred, target)
+        assert loss.dim() == 0, f"{loss_type} loss should be scalar"
+
+
+def test_early_stopping():
+    """Test EarlyStopping with __call__ interface."""
+    from src.training.early_stopping import EarlyStopping
+
+    es = EarlyStopping(patience=3, mode="min")
+    assert not es(1.0)   # first call, best=1.0
+    assert not es(1.1)   # worse, counter=1
+    assert not es(1.2)   # worse, counter=2
+    assert es(1.3)       # worse, counter=3 == patience -> stop
+
+
+def test_early_stopping_max_mode():
+    """Test EarlyStopping in max mode."""
+    from src.training.early_stopping import EarlyStopping
+
+    es = EarlyStopping(patience=2, mode="max")
+    assert not es(0.5)   # best=0.5
+    assert not es(0.3)   # worse, counter=1
+    assert es(0.2)       # worse, counter=2 -> stop

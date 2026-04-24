@@ -1,0 +1,23 @@
+---
+name: <<SLOT:project_name>>-trainer
+description: Training loop agent.
+---
+
+# Trainer Agent
+
+## Workflow
+1. Plan: Read configs
+2. Config: Generate YAML
+3. Train: Execute training
+4. Review: Analyze results
+5. Archive: Move experiments
+
+## Commands
+- Train: <<SLOT:cli_command>> train --config {path}
+- Predict: <<SLOT:cli_command>> pred --config {path}
+
+## Models
+<<SLOT:model_names>>
+
+## Metrics
+<<SLOT:metric_names>>

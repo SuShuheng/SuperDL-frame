@@ -1,0 +1,88 @@
+"""
+Model Interface Protocol Blueprint
+===================================
+Defines the interface that all user models must satisfy.
+The <<SLOT:...>> markers indicate where the SKILL.md will insert
+model-specific code based on user input.
+
+Generated projects will replace these slots with actual model code.
+"""
+import torch
+import torch.nn as nn
+from typing import Optional, Tuple
+
+
+class BaseModelProtocol(nn.Module):
+    """
+    Base model protocol that all generated models must satisfy.
+
+    Required methods:
+        - __init__(config): Initialize from Config object
+        - forward(x) -> Tensor: Return logits
+
+    Optional methods:
+        - extract_features(x) -> Tensor: Return feature vector
+        - from_config(cls, config) -> Model: Factory method
+    """
+
+    def __init__(self, config):
+        super().__init__()
+        # <<SLOT:model_init_params>>
+        # User model initialization parameters.
+        # Examples:
+        #   ResNet:    self.channels = config.model.channels
+        #              self.layers = config.model.layers
+        #   ViT:       self.dim = config.model.dim
+        #              self.depth = config.model.depth
+        # <</SLOT:model_init_params>>
+        pass
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # <<SLOT:model_forward_shape>>
+        # Input shape documentation:
+        #   x: (batch_size, channels, height, width)
+        # Output shape:
+        #   logits: (batch_size, num_classes)
+        #   For binary classification: (batch_size, 1)
+        # <</SLOT:model_forward_shape>>
+        raise NotImplementedError("Subclasses must implement forward()")
+
+    def extract_features(self, x: torch.Tensor) -> torch.Tensor:
+        """Extract feature vector from input. Optional."""
+        raise NotImplementedError(
+            "extract_features not implemented for this model"
+        )
+
+    @classmethod
+    def from_config(cls, config) -> "BaseModelProtocol":
+        """Factory method to create model from config."""
+        return cls(config)
+
+
+# <<SLOT:model_class>>
+# User's actual model class definition goes here.
+# The SKILL.md will replace this entire block with the user-provided
+# model code (either from PyTorch code snippet or natural language description).
+#
+# The user model MUST:
+#   1. Inherit from nn.Module
+#   2. Accept config as __init__ parameter
+#   3. Implement forward(x) returning logits
+#   4. Optionally implement extract_features(x) returning feature vector
+#
+# Example (ResNet18):
+#   class ResNet18Model(BaseModelProtocol):
+#       def __init__(self, config):
+#           super().__init__(config)
+#           from torchvision.models import resnet18
+#           self.backbone = resnet18(pretrained=False)
+#           self.backbone.fc = nn.Linear(512, config.model.num_classes)
+#
+#       def forward(self, x):
+#           return self.backbone(x)
+#
+#       def extract_features(self, x):
+#           x = self.backbone.conv1(x)
+#           ...
+#           return x
+# <</SLOT:model_class>>

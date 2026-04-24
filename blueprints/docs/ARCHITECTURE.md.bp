@@ -1,0 +1,3 @@
+# Architecture
+## src/ model/ data/ training/ prediction/ utils/ cli/
+## Images -> Preprocessor -> DataLoader -> Model -> Loss -> Checkpoints -> Predictor -> Results

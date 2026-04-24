@@ -1,0 +1,475 @@
+"""
+Config Management Blueprint
+===========================
+Dataclass-based configuration system with YAML loading,
+CLI override support, and runtime defaults.
+
+Generated projects will replace slots with model-specific fields.
+"""
+import yaml
+import os
+import torch
+from typing import Dict, Any, Optional, List
+from dataclasses import dataclass, asdict, field, fields, is_dataclass
+
+
+# ---------------------------------------------------------------------------
+# Model Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ModelConfig:
+    """Model configuration -- fields populated by SLOT."""
+
+    name: str = "default"
+    # <<SLOT:model_config_fields>>
+    # User model configuration fields generated here.
+    # Examples:
+    #   ResNet:  channels=3, layers=18, num_filters=64
+    #   ViT:     dim=512, depth=6, heads=8, mlp_dim=2048
+    #   UNet:    base_filters=64, depth=4, bilinear=True
+    # <</SLOT:model_config_fields>>
+    input_shape: list = None
+    num_classes: int = 1
+
+    def __post_init__(self):
+        # <<SLOT:model_config_post_init>>
+        # Default validation logic. Override for model-specific defaults.
+        # Example: if self.input_shape is None: self.input_shape = [224, 224]
+        if self.input_shape is None:
+            self.input_shape = [224, 224]
+        # <</SLOT:model_config_post_init>>
+
+
+# ---------------------------------------------------------------------------
+# Training Configuration
+# ---------------------------------------------------------------------------
+
+def _get_default_scheduler_params(scheduler: str, epochs: int) -> Dict[str, Any]:
+    """Return sensible defaults for common schedulers."""
+    defaults = {
+        "CosineAnnealingLR": {"T_max": epochs, "eta_min": 1e-7},
+        "CosineAnnealingWarmRestarts": {"T_0": 10, "T_mult": 2, "eta_min": 1e-7},
+        "StepLR": {"step_size": max(1, epochs // 3), "gamma": 0.1},
+        "OneCycleLR": {"max_lr": 0.01, "total_steps": epochs},
+        "ReduceLROnPlateau": {"mode": "min", "factor": 0.5, "patience": 5},
+    }
+    return defaults.get(scheduler, {})
+
+
+@dataclass
+class HardExampleMiningConfig:
+    enabled: bool = False
+    start_epoch: int = 30
+    weight_factor: float = 2.0
+    update_interval: int = 10
+    top_percentile: float = 80.0
+
+
+@dataclass
+class MixUpConfig:
+    enabled: bool = False
+    alpha: float = 0.2
+
+
+@dataclass
+class TrainingConfig:
+    """Training hyperparameters and optimization settings."""
+
+    # Core training parameters
+    epochs: int = 100
+    batch_size: int = 32
+    learning_rate: float = 0.001
+    weight_decay: float = 0.01
+    optimizer: str = "AdamW"
+    scheduler: str = "CosineAnnealingLR"
+    scheduler_params: Dict[str, Any] = field(default_factory=dict)
+    random_seed: int = 42
+
+    # Device and performance
+    device: str = "auto"
+    num_workers: int = 8
+    mixed_precision: bool = False
+    gradient_clip_val: float = 0.0
+    accumulate_grad_batches: int = 1
+
+    # <<CONDITIONAL_SLOT:training_tricks_fields:training_tricks>>
+    # Training tricks -- included when user selects training_tricks module
+    freeze_method: str = "none"
+    freeze_layers: str = ""
+    freeze_ratio: float = 0.0
+    hard_example_mining: HardExampleMiningConfig = field(
+        default_factory=HardExampleMiningConfig
+    )
+    mixup: MixUpConfig = field(default_factory=MixUpConfig)
+    balanced_sampling: bool = False
+    # <</CONDITIONAL_SLOT:training_tricks_fields:training_tricks>>
+
+    # Transfer learning
+    pretrained_model_path: str = ""
+    load_weights_only: bool = False
+    strict_load: bool = False
+
+    # Output activation (sigmoid for binary, softmax for multi-class, none for raw)
+    output_activation: str = "sigmoid"
+
+    # Loss function
+    loss_type: str = "bce"
+    # <<OPTIONAL_SLOT:loss_extra_fields>>
+    # Additional loss-specific fields (focal_alpha, focal_gamma, etc.)
+    # <</OPTIONAL_SLOT:loss_extra_fields>>
+
+    # <<OPTIONAL_SLOT:training_extra_fields>>
+    # Additional training fields specific to the project.
+    # <</OPTIONAL_SLOT:training_extra_fields>>
+
+    def __post_init__(self):
+        self.refresh_runtime_defaults()
+
+    def refresh_runtime_defaults(self):
+        """Resolve auto-detect fields and fill scheduler defaults."""
+        if self.device == "auto":
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        elif str(self.device).startswith("cuda") and not torch.cuda.is_available():
+            self.device = "cpu"
+
+        if self.scheduler and not self.scheduler_params:
+            self.scheduler_params = _get_default_scheduler_params(
+                self.scheduler, self.epochs
+            )
+        elif not self.scheduler:
+            self.scheduler_params = {}
+
+
+# ---------------------------------------------------------------------------
+# Data Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class DataConfig:
+    """Data loading, paths, and preprocessing settings."""
+
+    data_path: str = "dataset/data"
+    label_path: str = "dataset/label.csv"
+    batch_size: int = 32
+    num_workers: int = 8
+    pin_memory: bool = True
+    shuffle: bool = True
+
+    # <<CONDITIONAL_SLOT:memory_preload_fields:memory_preload>>
+    # Memory preload -- included when user selects memory_preload module
+    enable_memory_preload: bool = True
+    preload_batch_size: Optional[int] = None
+    preload_verbose: bool = True
+    # <</CONDITIONAL_SLOT:memory_preload_fields:memory_preload>>
+
+    # <<OPTIONAL_SLOT:data_extra_fields>>
+    # Additional data fields (e.g. tta_max_batch_size, custom paths).
+    # <</OPTIONAL_SLOT:data_extra_fields>>
+
+    def refresh_runtime_defaults(self):
+        """Auto-adjust workers when memory preload is active."""
+        # <<CONDITIONAL_SLOT:memory_preload_runtime:memory_preload>>
+        if getattr(self, 'enable_memory_preload', False):
+            self.num_workers = 0
+        # <</CONDITIONAL_SLOT:memory_preload_runtime:memory_preload>>
+
+
+# ---------------------------------------------------------------------------
+# Experiment Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ExperimentConfig:
+    """Experiment naming, output directories, and logging."""
+
+    name: str = "experiment"
+    version: str = "0.1.0"
+    save_dir: str = "experiments"
+    log_dir: str = "experiments/logs"
+    checkpoint_dir: str = "experiments/checkpoints"
+    result_dir: str = "experiments/results"
+    log_every_n_steps: int = 10
+    val_check_interval: float = 1.0
+    save_top_k: int = 1
+    save_latest: bool = False
+
+    # Runtime stage -- set by CLI, not from YAML
+    runtime_stage: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Monitoring Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class MonitoringConfig:
+    """Early stopping, model selection, and prediction thresholds."""
+
+    early_stopping: Dict[str, Any] = field(default_factory=lambda: {
+        "enabled": True,
+        "metric": "val_loss",
+        "mode": "min",
+        "patience": 10,
+        "min_delta": 0.001,
+    })
+    model_selection: Dict[str, Any] = field(default_factory=lambda: {
+        "metric": "val_loss",
+        "mode": "min",
+    })
+    predict_threshold: float = 0.5
+    verbose: bool = True
+
+
+# ---------------------------------------------------------------------------
+# Train Split Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class TrainSplitConfig:
+    """Dataset splitting strategy and ratios."""
+
+    method: str = "stratified"
+    train_ratio: float = 0.75
+    val_ratio: float = 0.15
+    test_ratio: float = 0.10
+    random_seed: int = 42
+    export_split_info: bool = True
+    split_filename: str = "train_split.csv"
+
+    # <<OPTIONAL_SLOT:split_extra_fields>>
+    # Additional split fields (e.g. cv_folds, csv paths).
+    # <</OPTIONAL_SLOT:split_extra_fields>>
+
+
+# ---------------------------------------------------------------------------
+# Top-level Config
+# ---------------------------------------------------------------------------
+
+class Config:
+    """Unified configuration container.
+
+    Loads from YAML files (single or directory), supports CLI overrides,
+    and provides runtime display sections for logging.
+
+    Usage:
+        config = Config("configs/base")
+        config.apply_overrides(epochs=200, learning_rate=0.0005)
+    """
+
+    def __init__(self, config_path: Optional[str] = None):
+        self.model = ModelConfig()
+        self.training = TrainingConfig()
+        self.data = DataConfig()
+        self.experiment = ExperimentConfig()
+        self.monitoring = MonitoringConfig()
+        self.train_split = TrainSplitConfig()
+
+        if config_path:
+            self.load_from_yaml(config_path)
+
+    # -- YAML loading -------------------------------------------------------
+
+    def load_from_yaml(self, config_path: str):
+        """Load configuration from a single YAML file or a directory of YAMLs."""
+        if os.path.isdir(config_path):
+            self._load_from_directory(config_path)
+        else:
+            self._load_from_file(config_path)
+        self.training.refresh_runtime_defaults()
+        self.data.refresh_runtime_defaults()
+
+    def _load_from_directory(self, config_dir: str):
+        """Load from standard YAML files in a directory."""
+        file_mapping = {
+            "model_config.yaml": ("model", None),
+            "training_config.yaml": ("training", None),
+            "data_config.yaml": ("data", None),
+            "experiment_config.yaml": ("experiment", None),
+            "monitoring_config.yaml": ("monitoring", None),
+        }
+        for filename, (section, key) in file_mapping.items():
+            filepath = os.path.join(config_dir, filename)
+            if not os.path.exists(filepath):
+                continue
+            with open(filepath, "r", encoding="utf-8") as f:
+                raw = yaml.safe_load(f) or {}
+            data = raw.get(key, raw) if key else raw.get(section, raw)
+            target = getattr(self, section)
+            self._update_dataclass(target, data)
+
+    def _load_from_file(self, config_path: str):
+        """Load from a single combined YAML file."""
+        if not os.path.exists(config_path):
+            raise FileNotFoundError(f"Config file not found: {config_path}")
+        with open(config_path, "r", encoding="utf-8") as f:
+            raw = yaml.safe_load(f) or {}
+
+        section_map = {
+            "model": self.model,
+            "training": self.training,
+            "data": self.data,
+            "experiment": self.experiment,
+            "monitoring": self.monitoring,
+            "train_split": self.train_split,
+        }
+        for key, target in section_map.items():
+            if key in raw:
+                self._update_dataclass(target, raw[key])
+
+    # -- Override support ----------------------------------------------------
+
+    def apply_overrides(self, **kwargs):
+        """Apply CLI-style overrides. Supports dotted keys like 'training.epochs'."""
+        for key, value in kwargs.items():
+            parts = key.split(".", 1)
+            if len(parts) == 2:
+                section_name, attr = parts
+                section = getattr(self, section_name, None)
+                if section is not None and hasattr(section, attr):
+                    setattr(section, attr, value)
+            else:
+                # Try each section for the attribute
+                for section in [
+                    self.training, self.model, self.data,
+                    self.experiment, self.monitoring, self.train_split,
+                ]:
+                    if hasattr(section, key):
+                        setattr(section, key, value)
+                        break
+
+    # -- Display -------------------------------------------------------------
+
+    def runtime_config_display_sections(self) -> Dict[str, Dict[str, Any]]:
+        """Return a dict of {section_name: {field: value}} for logging."""
+        sections = {}
+
+        # Model
+        model_attrs = {
+            k: v for k, v in vars(self.model).items()
+            if not k.startswith("_")
+        }
+        sections["MODEL CONFIG"] = model_attrs
+
+        # Training
+        training_attrs = {}
+        for fld in fields(self.training):
+            val = getattr(self.training, fld.name)
+            if is_dataclass(val):
+                training_attrs[fld.name] = asdict(val)
+            else:
+                training_attrs[fld.name] = val
+        sections["TRAINING CONFIG"] = training_attrs
+
+        # Data
+        data_attrs = {
+            k: v for k, v in vars(self.data).items()
+            if not k.startswith("_")
+        }
+        sections["DATA CONFIG"] = data_attrs
+
+        # Experiment
+        exp_attrs = {
+            k: v for k, v in vars(self.experiment).items()
+            if not k.startswith("_") and k != "runtime_stage"
+        }
+        sections["EXPERIMENT CONFIG"] = exp_attrs
+
+        # Monitoring
+        sections["MONITORING CONFIG"] = {
+            "early_stopping": dict(self.monitoring.early_stopping),
+            "model_selection": dict(self.monitoring.model_selection),
+            "predict_threshold": self.monitoring.predict_threshold,
+            "verbose": self.monitoring.verbose,
+        }
+
+        # Train split
+        split_attrs = {
+            k: v for k, v in vars(self.train_split).items()
+            if not k.startswith("_")
+        }
+        sections["TRAIN SPLIT CONFIG"] = split_attrs
+
+        return sections
+
+    # -- Persistence ---------------------------------------------------------
+
+    def save_to_yaml(self, config_path: str):
+        """Save full configuration to a single YAML file."""
+        config_dict = {
+            "model": asdict(self.model),
+            "training": {k: (asdict(v) if is_dataclass(v) else v)
+                         for k, v in vars(self.training).items()
+                         if not k.startswith("_")},
+            "data": asdict(self.data),
+            "experiment": {k: v for k, v in vars(self.experiment).items()
+                          if not k.startswith("_") and k != "runtime_stage"},
+            "monitoring": {
+                "early_stopping": dict(self.monitoring.early_stopping),
+                "model_selection": dict(self.monitoring.model_selection),
+                "predict_threshold": self.monitoring.predict_threshold,
+                "verbose": self.monitoring.verbose,
+            },
+            "train_split": asdict(self.train_split),
+        }
+        os.makedirs(os.path.dirname(config_path) or ".", exist_ok=True)
+        with open(config_path, "w", encoding="utf-8") as f:
+            yaml.dump(config_dict, f, default_flow_style=False, allow_unicode=True)
+
+    def config_snapshot(self) -> dict:
+        """Return a serializable snapshot for checkpoint saving."""
+        return {
+            "model": asdict(self.model),
+            "training": {k: (asdict(v) if is_dataclass(v) else v)
+                         for k, v in vars(self.training).items()
+                         if not k.startswith("_")},
+            "data": asdict(self.data),
+            "experiment": {k: v for k, v in vars(self.experiment).items()
+                          if not k.startswith("_") and k != "runtime_stage"},
+            "monitoring": {
+                "early_stopping": dict(self.monitoring.early_stopping),
+                "model_selection": dict(self.monitoring.model_selection),
+                "predict_threshold": self.monitoring.predict_threshold,
+                "verbose": self.monitoring.verbose,
+            },
+            "train_split": asdict(self.train_split),
+        }
+
+    # -- Helpers -------------------------------------------------------------
+
+    @staticmethod
+    def _update_dataclass(instance, data: Dict[str, Any]):
+        """Recursively update dataclass fields from a dict."""
+        if data is None:
+            return
+        for key, value in data.items():
+            if not hasattr(instance, key):
+                continue
+            current = getattr(instance, key)
+            if isinstance(value, dict) and is_dataclass(current):
+                Config._update_dataclass(current, value)
+            else:
+                setattr(instance, key, value)
+
+    def __str__(self) -> str:
+        return (
+            f"Config:\n"
+            f"  Model: {self.model.name}\n"
+            f"  Input Shape: {self.model.input_shape}\n"
+            f"  Batch Size: {self.training.batch_size}\n"
+            f"  Learning Rate: {self.training.learning_rate}\n"
+            f"  Device: {self.training.device}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Convenience loader
+# ---------------------------------------------------------------------------
+
+def load_config(config_path: str) -> Config:
+    """Load configuration from a YAML file or directory."""
+    if os.path.isdir(config_path):
+        return Config(config_path)
+    if not os.path.exists(config_path):
+        raise FileNotFoundError(f"Config file not found: {config_path}")
+    return Config(config_path)

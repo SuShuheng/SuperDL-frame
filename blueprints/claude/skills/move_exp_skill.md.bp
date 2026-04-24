@@ -1,0 +1,17 @@
+---
+name: move-exp
+description: Archive experiments to _Done/ directory.
+---
+
+# Move Experiments
+
+## Flow
+1. List completed experiment directories
+2. Create _Done/<batch_name>/ archive
+3. Move experiments/ and predictions/ to archive
+4. Verify move completed
+
+## Archive Structure
+_Done/<batch_name>/
+  experiments/
+  predictions/

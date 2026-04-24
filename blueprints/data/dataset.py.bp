@@ -1,0 +1,245 @@
+"""
+Dataset Blueprint
+=================
+BaseDataset with slot-driven sample loading, optional memory preload,
+and DataLoaderManager for train/val/test splits.
+
+Generated projects will replace slots with model-specific data handling.
+"""
+import os
+import torch
+import numpy as np
+import pandas as pd
+from torch.utils.data import Dataset, DataLoader, WeightedRandomSampler
+from typing import List, Tuple, Optional, Dict, Callable
+from collections import Counter
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class BaseDataset(Dataset):
+    """Generic dataset with slot-driven sample loading.
+
+    Args:
+        sample_list: List of (image_path, label) tuples.
+        preprocessor: Preprocessor instance for image-to-tensor conversion.
+        mode: 'train', 'val', or 'test'.
+        memory_preloader: Optional MemoryPreloader for cached data.
+        augmentation: Optional augmentation pipeline for training.
+    """
+
+    def __init__(
+        self,
+        sample_list: List[Tuple[str, int]],
+        preprocessor,
+        mode: str = "train",
+        memory_preloader=None,
+        augmentation=None,
+    ):
+        self.samples = sample_list
+        self.preprocessor = preprocessor
+        self.mode = mode
+        self.memory_preloader = memory_preloader
+        self.augmentation = augmentation
+        self.cache_hits = 0
+        self.cache_misses = 0
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Load and preprocess a single sample.
+
+        Returns:
+            (tensor, label) where tensor shape matches model input
+            and label is a float tensor.
+        """
+        image_path, label = self.samples[idx]
+
+        # Try memory preloader first
+        data = None
+        if self.memory_preloader is not None:
+            data = self.memory_preloader.get_preloaded(image_path)
+            if data is not None:
+                self.cache_hits += 1
+            else:
+                self.cache_misses += 1
+
+        if data is None:
+            # Use preprocessor based on mode
+            if self.mode == "train":
+                data = self.preprocessor.process_train(image_path)
+            else:
+                data = self.preprocessor.process_infer(image_path)
+
+        # <<SLOT:dataset_getitem>>
+        # User-specific __getitem__ post-processing.
+        # Example: apply augmentation to data tensor
+        #   if self.mode == "train" and self.augmentation:
+        #       data = self.augmentation(data)
+        # Default: no-op (return data as-is)
+        # <</SLOT:dataset_getitem>>
+
+        label_tensor = torch.tensor(label, dtype=torch.float32)
+        return data, label_tensor
+
+
+class DataLoaderManager:
+    """Creates train/val/test DataLoaders from sample lists.
+
+    Args:
+        config: Config object with data and training parameters.
+        preprocessor: Preprocessor instance.
+        train_samples: List of (image_path, label) for training.
+        val_samples: List of (image_path, label) for validation.
+        test_samples: Optional test samples.
+        memory_preloader: Optional MemoryPreloader.
+        augmentation: Optional augmentation pipeline.
+        seed_generator: Optional seeded random generator for reproducibility.
+    """
+
+    def __init__(
+        self,
+        config,
+        preprocessor,
+        train_samples: List[Tuple[str, int]],
+        val_samples: List[Tuple[str, int]],
+        test_samples: Optional[List[Tuple[str, int]]] = None,
+        memory_preloader=None,
+        augmentation=None,
+        seed_generator=None,
+    ):
+        self.config = config
+        self.preprocessor = preprocessor
+        self.train_samples = train_samples
+        self.val_samples = val_samples
+        self.test_samples = test_samples or []
+        self.memory_preloader = memory_preloader
+        self.augmentation = augmentation
+        self.seed_generator = seed_generator
+
+    def _make_sampler(self, samples):
+        """Create WeightedRandomSampler for class-balanced training."""
+        if not getattr(self.config.training, 'balanced_sampling', False):
+            return None
+        labels = [s[1] for s in samples]
+        counts = Counter(labels)
+        weights = {cls: 1.0 / count for cls, count in counts.items()}
+        sample_weights = [weights[l] for l in labels]
+        return WeightedRandomSampler(
+            weights=sample_weights,
+            num_samples=len(sample_weights),
+            replacement=True,
+        )
+
+    def create_datasets(self):
+        """Create train, val, and test datasets."""
+        train_ds = BaseDataset(
+            self.train_samples, self.preprocessor, mode="train",
+            memory_preloader=self.memory_preloader,
+            augmentation=self.augmentation,
+        )
+        val_ds = BaseDataset(
+            self.val_samples, self.preprocessor, mode="val",
+            memory_preloader=self.memory_preloader,
+        )
+        test_ds = None
+        if self.test_samples:
+            test_ds = BaseDataset(
+                self.test_samples, self.preprocessor, mode="test",
+                memory_preloader=self.memory_preloader,
+            )
+        return train_ds, val_ds, test_ds
+
+    def create_dataloaders(self):
+        """Create train, val, and test DataLoaders."""
+        train_ds, val_ds, test_ds = self.create_datasets()
+
+        num_workers = getattr(self.config.data, 'num_workers', 0)
+        pin_memory = getattr(self.config.data, 'pin_memory', True)
+        batch_size = getattr(self.config.training, 'batch_size', 32)
+
+        g = self.seed_generator
+
+        train_loader = DataLoader(
+            train_ds,
+            batch_size=batch_size,
+            shuffle=(self._make_sampler(self.train_samples) is None),
+            sampler=self._make_sampler(self.train_samples),
+            num_workers=num_workers,
+            pin_memory=pin_memory,
+            worker_init_fn=lambda wid: np.random.seed(
+                (wid + (g.seed if g else 42)) % 2**31
+            ) if num_workers > 0 else None,
+            drop_last=True,
+        )
+        val_loader = DataLoader(
+            val_ds,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=num_workers,
+            pin_memory=pin_memory,
+        )
+        test_loader = None
+        if test_ds is not None:
+            test_loader = DataLoader(
+                test_ds,
+                batch_size=batch_size,
+                shuffle=False,
+                num_workers=num_workers,
+                pin_memory=pin_memory,
+            )
+        return train_loader, val_loader, test_loader
+
+
+def build_sample_list(
+    data_path: str,
+    label_path: str,
+    patient_ids: List[str],
+) -> List[Tuple[str, int]]:
+    """Build (image_path, label) list from data directory and label CSV.
+
+    Args:
+        data_path: Root directory of images.
+        label_path: Path to label CSV (headers: patient_id, label).
+        patient_ids: List of patient/sample IDs to include.
+
+    Returns:
+        List of (image_path, label) tuples.
+    """
+    labels_df = pd.read_csv(label_path)
+    label_map = dict(zip(labels_df.iloc[:, 0], labels_df.iloc[:, 1]))
+
+    # <<SLOT:file_pattern>>
+    # User file pattern for matching image files to patient IDs.
+    # Default: one image per patient, named {patient_id}.png
+    # Example for multi-image: {patient_id}_*.png
+    samples = []
+    for pid in patient_ids:
+        label = label_map.get(pid)
+        if label is None:
+            continue
+        # Default: single image per patient
+        image_path = os.path.join(data_path, f"{pid}.png")
+        if os.path.exists(image_path):
+            samples.append((image_path, int(label)))
+    # <</SLOT:file_pattern>>
+
+    return samples
+
+
+# <<OPTIONAL_SLOT:dataset_collate>>
+# Custom collate function for batching.
+# Example (variable-length patch sequences):
+#   def custom_collate(batch):
+#       tensors, labels = zip(*batch)
+#       max_len = max(t.shape[0] for t in tensors)
+#       padded = torch.zeros(len(tensors), max_len, *tensors[0].shape[1:])
+#       masks = torch.ones(len(tensors), max_len, dtype=torch.bool)
+#       for i, t in enumerate(tensors):
+#           padded[i, :t.shape[0]] = t
+#           masks[i, :t.shape[0]] = False
+#       labels = torch.stack(labels)
+#       return padded, masks, labels
+# <</OPTIONAL_SLOT:dataset_collate>>

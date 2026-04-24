@@ -1,0 +1,83 @@
+"""Early stopping utility for SuperDL framework.
+
+Monitors a metric and stops training when no improvement is observed
+for a configurable number of epochs.
+
+This is a standalone blueprint with no slots -- it is complete as-is.
+"""
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class EarlyStopping:
+    """Early stopping handler.
+
+    Tracks whether a metric has improved over its best value. If no
+    improvement is seen for patience consecutive evaluations, the
+    should_stop flag is set to True.
+
+    Args:
+        patience: Number of evaluations with no improvement before stopping.
+        min_delta: Minimum change to qualify as an improvement.
+        mode: One of 'min' (lower is better) or 'max' (higher is better).
+    """
+
+    def __init__(self, patience: int = 10, min_delta: float = 0.001, mode: str = "min"):
+        if mode not in ("min", "max"):
+            raise ValueError(f"mode must be 'min' or 'max', got '{mode}'")
+
+        self.patience = patience
+        self.min_delta = min_delta
+        self.mode = mode
+        self.counter = 0
+        self.best_score = float("inf") if mode == "min" else float("-inf")
+        self.should_stop = False
+
+    def __call__(self, current_score: float) -> bool:
+        """Evaluate the current score and update state.
+
+        Args:
+            current_score: The metric value for the current epoch.
+
+        Returns:
+            True if training should stop, False otherwise.
+        """
+        if self.is_improvement(current_score, self.best_score):
+            self.best_score = current_score
+            self.counter = 0
+        else:
+            self.counter += 1
+            logger.debug(
+                "EarlyStopping counter: %d / %d (best=%.6f, current=%.6f)",
+                self.counter,
+                self.patience,
+                self.best_score,
+                current_score,
+            )
+            if self.counter >= self.patience:
+                self.should_stop = True
+                logger.info(
+                    "Early stopping: no improvement for %d evaluations. "
+                    "Best score: %.6f",
+                    self.patience,
+                    self.best_score,
+                )
+
+        return self.should_stop
+
+    def is_improvement(self, current: float, best: float) -> bool:
+        """Check whether current is an improvement over best.
+
+        Args:
+            current: Current metric value.
+            best: Best metric value seen so far.
+
+        Returns:
+            True if current represents an improvement.
+        """
+        if self.mode == "min":
+            return current < best - self.min_delta
+        else:
+            return current > best + self.min_delta
