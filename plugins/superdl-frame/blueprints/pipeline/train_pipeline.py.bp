@@ -1,0 +1,158 @@
+"""
+Train Pipeline Blueprint
+========================
+Multi-model training orchestrator.
+Uses DependencyGraph for topological sort of training order.
+
+CLI usage:
+  project-cli train all --config configs/
+  project-cli train seg --config configs/        # auto-trains deps first
+  project-cli train seg --config configs/ --resume
+"""
+import json
+import logging
+import os
+import time
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from .dependency_graph import DependencyGraph
+
+logger = logging.getLogger(__name__)
+
+
+class TrainPipeline:
+    """Multi-model training orchestrator.
+
+    Orchestrates training of multiple models in dependency order.
+    Each model gets its own config, seeds, dataset, and trainer.
+    """
+
+    def __init__(self, config):
+        """
+        Args:
+            config: PipelineConfig instance with get_model_config() method.
+        """
+        self.config = config
+        model_defs = config.pipeline.get("models", [])
+        self.graph = DependencyGraph(model_defs)
+
+    def run(self, model_name: str = None):
+        """Train specified model (and deps), or all models.
+
+        Args:
+            model_name: Specific model to train. None = train all.
+        """
+        errors = self.graph.validate()
+        if errors:
+            for err in errors:
+                logger.error(err)
+            raise ValueError(f"Invalid dependency graph: {errors}")
+
+        if model_name:
+            order = self._get_model_order(model_name)
+        else:
+            order = self.graph.topological_sort()
+
+        logger.info("Training execution plan: %s", " -> ".join(order))
+
+        results = {}
+        start_time = time.time()
+
+        for name in order:
+            logger.info("=" * 50)
+            logger.info("Training model: %s", name)
+            logger.info("=" * 50)
+            model_start = time.time()
+            result = self.train_single(name)
+            model_duration = time.time() - model_start
+            result["duration_seconds"] = model_duration
+            results[name] = result
+
+        total_duration = time.time() - start_time
+        summary = self._build_summary(results, order, total_duration)
+
+        # Save overall summary
+        exp_dir = self._get_experiment_dir()
+        summary_path = os.path.join(exp_dir, "training_summary.json")
+        with open(summary_path, "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2, ensure_ascii=False, default=str)
+
+        # Save execution plan
+        plan_path = os.path.join(exp_dir, "train_execution_plan.txt")
+        with open(plan_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(order))
+
+        return summary
+
+    def train_single(self, model_name: str) -> dict:
+        """Train a single model.
+
+        Steps:
+          1. Get model-specific config
+          2. Set seeds (global + init)
+          3. Create model, dataset, trainer
+          4. Train
+          5. Save checkpoint
+
+        The actual implementation is dispatched to the model-specific
+        train_impl.dispatch_training() with model-specific config.
+
+        Returns:
+            Training result dict.
+        """
+        from src.utils.seeding import set_global_seed, set_split_seed, set_init_seed
+        from src.utils.config import load_config
+
+        # Get model-specific config
+        model_config = self.config.get_model_config(model_name)
+
+        # Seeds
+        seeding = getattr(self.config, 'seeding', {})
+        set_global_seed(seeding.get('random_seed', 42))
+
+        init_seeds = seeding.get('init_seed', {})
+        if isinstance(init_seeds, dict):
+            seed = init_seeds.get(model_name, 42)
+        else:
+            seed = init_seeds if init_seeds is not None else 42
+        set_init_seed(seed)
+
+        # <<SLOT:train_single_{name}>>
+        # Per-model training dispatch logic.
+        # This slot is repeated for each model in the multi-model project.
+        # Example:
+        #   from src.cli.train_impl import dispatch_training
+        #   dispatch_training(config=model_config, verbose=True, resume=False)
+        # <</SLOT:train_single_{name}>>
+
+        return {"model_name": model_name, "status": "completed"}
+
+    def get_execution_plan(self, model_name: str = None) -> List[str]:
+        """Return execution order without running."""
+        if model_name:
+            return self._get_model_order(model_name)
+        return self.graph.topological_sort()
+
+    def _get_model_order(self, model_name: str) -> List[str]:
+        """Get training order for a specific model (includes all deps)."""
+        full_order = self.graph.topological_sort()
+        deps = self.graph._transitive_deps(model_name)
+        deps.add(model_name)
+        return [m for m in full_order if m in deps]
+
+    def _get_experiment_dir(self) -> str:
+        exp_dir = getattr(self.config.experiment, 'save_dir', 'experiments')
+        exp_name = getattr(self.config.experiment, 'name', 'experiment')
+        return os.path.join(exp_dir, exp_name)
+
+    def _build_summary(self, results, order, total_duration):
+        from src.utils.log_formatter import format_duration
+        return {
+            "total_duration_seconds": total_duration,
+            "total_duration_human": format_duration(total_duration),
+            "execution_order": order,
+            "models": {name: {"status": r.get("status", "unknown"),
+                              "duration_seconds": r.get("duration_seconds", 0)}
+                       for name, r in results.items()},
+        }

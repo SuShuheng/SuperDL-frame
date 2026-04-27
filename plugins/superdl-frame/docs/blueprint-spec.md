@@ -82,6 +82,22 @@ self.{item.name} = nn.{item.type}({item.params})
 
 **Behavior:** The template block is expanded once per item in `source`. Each expansion has access to the item attributes via `{item.attr}` syntax. The opening and closing tag lines are stripped from output. Items are joined with a newline separator.
 
+### Multi-Model REPEAT_SLOT Usage
+
+In v0.2.0 multi-model projects, REPEAT_SLOT is used to generate per-model config blocks:
+
+```
+<<REPEAT_SLOT:model_config_block:model_config_source>>
+  <<SLOT:model_name>>:
+    model:
+      name: <<SLOT:model_name>>
+      # ... per-model config ...
+<</REPEAT_SLOT:model_config_block:model_config_source>>
+```
+
+The `model_config_source` list is built during Phase 1 (Model Declaration & Analysis).
+For each model in the source list, the entire block is expanded with that model's slot data.
+
 ## Processing Rules
 
 1. **Read Phase:** Claude reads all `.bp` files in the relevant blueprint directories based on the active module set.

@@ -2,17 +2,29 @@
 import typer
 from typing import Optional
 
-train_app = typer.Typer(help="Train the model")
+train_app = typer.Typer(help="Train model(s).")
 
-@train_app.command()
-def run(
-    config: str = typer.Option("configs/base", "--config", "-c", help="Config directory"),
-    verbose: bool = typer.Option(False, "--verbose", "-v"),
-    resume: bool = typer.Option(False, "--resume"),
-    experiment_name: Optional[str] = typer.Option(None, "--experiment-name"),
+@train_app.command("all")
+def train_all(
+    config: str = typer.Option("configs/", help="Config directory path"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
+    resume: bool = typer.Option(False, "--resume", help="Resume from latest checkpoint"),
+    experiment_name: Optional[str] = typer.Option(None, "--experiment-name", help="Override experiment name"),
+):
+    """Train all models in dependency order."""
+    from .train_impl import dispatch_training_all
+    dispatch_training_all(config_path=config, verbose=verbose, resume=resume, experiment_name=experiment_name)
+
+@train_app.command("model")
+def train_model(
+    name: str = typer.Argument(..., help="Model name to train"),
+    config: str = typer.Option("configs/", help="Config directory path"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Enable verbose output"),
+    resume: bool = typer.Option(False, "--resume", help="Resume from latest checkpoint"),
+    experiment_name: Optional[str] = typer.Option(None, "--experiment-name", help="Override experiment name"),
     # <<OPTIONAL_SLOT:train_extra_options>>
     # <</OPTIONAL_SLOT:train_extra_options>>
 ):
-    """Run model training."""
-    from .train_impl import dispatch_training
-    dispatch_training(config_path=config, verbose=verbose, resume=resume, experiment_name=experiment_name)
+    """Train a specific model (auto-trains dependencies first)."""
+    from .train_impl import dispatch_training_single
+    dispatch_training_single(model_name=name, config_path=config, verbose=verbose, resume=resume, experiment_name=experiment_name)

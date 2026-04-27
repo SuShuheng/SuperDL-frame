@@ -1,0 +1,107 @@
+"""
+Predict Pipeline Blueprint
+===========================
+Multi-model inference orchestrator.
+Executes models in inference_flow order from config.
+
+Note: Inter-model data routing is implemented by the user in each
+predictor_{name}.py. This orchestrator calls models in declared order
+and manages output directories.
+
+CLI usage:
+  project-cli pred all --config configs/ --data input/ --output output/
+  project-cli pred seg --config configs/ --data input/ --output output/seg/
+"""
+import json
+import logging
+import os
+import time
+from typing import Dict, List, Optional
+
+logger = logging.getLogger(__name__)
+
+
+class PredictPipeline:
+    """Multi-model inference orchestrator."""
+
+    def __init__(self, config):
+        """
+        Args:
+            config: PipelineConfig instance.
+        """
+        self.config = config
+        self.predictors = {}
+
+    def run(self, data_path: str, output_dir: str):
+        """Execute inference for all models in inference_flow order.
+
+        Args:
+            data_path: Input data directory.
+            output_dir: Output root directory.
+        """
+        flow = self.config.get_inference_order()
+        if not flow:
+            # Fallback: run models in pipeline.models order
+            model_names = [m["name"] for m in self.config.pipeline.get("models", [])]
+            flow = [{"model": name, "input": "raw_data", "output": f"{name}_output"}
+                    for name in model_names]
+
+        logger.info("Inference flow: %d steps", len(flow))
+
+        results = {}
+        start_time = time.time()
+
+        for step in flow:
+            model_name = step["model"]
+            step_input = step.get("input", data_path)
+            model_output_dir = os.path.join(output_dir, model_name)
+            os.makedirs(model_output_dir, exist_ok=True)
+
+            logger.info("Running inference: %s (input=%s)", model_name, step_input)
+            step_start = time.time()
+
+            self.predict_single_model(model_name, step_input, model_output_dir)
+
+            step_duration = time.time() - step_start
+            results[model_name] = {
+                "output_dir": model_output_dir,
+                "duration_seconds": step_duration,
+            }
+
+        total_duration = time.time() - start_time
+
+        # Save overall summary
+        os.makedirs(output_dir, exist_ok=True)
+        summary = {
+            "total_duration_seconds": total_duration,
+            "inference_flow": flow,
+            "models": results,
+        }
+        summary_path = os.path.join(output_dir, "inference_summary.json")
+        with open(summary_path, "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2, ensure_ascii=False, default=str)
+
+        return summary
+
+    def predict_single_model(self, model_name: str, data_path: str, output_dir: str):
+        """Run inference for a single model.
+
+        Delegates to the model-specific predict_impl.
+        """
+        model_config = self.config.get_model_config(model_name)
+
+        # <<SLOT:predict_single_{name}>>
+        # Per-model prediction dispatch logic.
+        # This slot is repeated for each model.
+        # Example:
+        #   from src.cli.predict_impl import dispatch_prediction
+        #   dispatch_prediction(config_path=None, model_path=ckpt, data_path=data_path,
+        #                       output_dir=output_dir, verbose=True)
+        # <</SLOT:predict_single_{name}>>
+
+        logger.info("Model %s inference complete. Output: %s", model_name, output_dir)
+
+    @property
+    def inference_flow(self) -> List[dict]:
+        """Return inference flow definition from config."""
+        return self.config.get_inference_order()

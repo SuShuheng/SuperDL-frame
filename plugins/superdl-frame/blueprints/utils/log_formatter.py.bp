@@ -1,0 +1,122 @@
+"""
+Log Formatter Utilities Blueprint
+==================================
+ASCII box formatting for log files.
+Used by ProjectLogger to write structured, readable log files.
+
+Box format (width=60):
+  +----------------------------------------------------------+
+  | Section Title                                             |
+  +----------------------------------------------------------+
+  |   key:              value                                 |
+  |   key:              value                                 |
+  +----------------------------------------------------------+
+
+Metrics format:
+  train: loss=0.1234 | accuracy=0.5678 | f1=0.9012
+  val:   loss=0.0987 | accuracy=0.6543 | auc=0.7890
+
+Epoch format:
+  [Epoch 1/100]
+  --------------------------------------------------
+"""
+
+BOX_WIDTH = 60
+
+
+def box_separator(width: int = BOX_WIDTH) -> str:
+    """Generate box horizontal line: +----------------------------------------------------------+"""
+    return "+" + "-" * (width - 2) + "+"
+
+
+def box_title(title: str, width: int = BOX_WIDTH) -> str:
+    """Generate box title line: | TITLE                                                     |"""
+    inner = width - 4
+    text = f"  {title}"
+    if len(text) > inner:
+        text = text[:inner - 3] + "..."
+    return f"| {text:<{inner}} |"
+
+
+def box_line(content: str, width: int = BOX_WIDTH) -> str:
+    """Generate box content line: | content                                                   |"""
+    inner = width - 4
+    text = f"  {content}"
+    if len(text) > inner:
+        text = text[:inner - 3] + "..."
+    return f"| {text:<{inner}} |"
+
+
+def section_box(title: str, entries: dict, width: int = BOX_WIDTH) -> list:
+    """Generate a complete section box.
+
+    Args:
+        title: Section title (e.g., "MODEL CONFIG")
+        entries: {key: value} dict of entries
+        width: Box width (default 60)
+
+    Returns:
+        List of strings, one per line.
+
+    Example output:
+        +----------------------------------------------------------+
+        | MODEL CONFIG                                             |
+        +----------------------------------------------------------+
+        |   name:              seg                                 |
+        |   backbone:          unet                                |
+        +----------------------------------------------------------+
+    """
+    lines = [
+        box_separator(width),
+        box_title(title, width),
+        box_separator(width),
+    ]
+    if entries:
+        max_key_len = max(len(str(k)) for k in entries) + 2
+        for key, value in entries.items():
+            label = f"  {key}:"
+            val_str = str(value)
+            # Truncate long values
+            available = width - max_key_len - 7
+            if len(val_str) > available:
+                val_str = val_str[:available - 3] + "..."
+            lines.append(f"| {label:<{max_key_len + 3}} {val_str:<{width - max_key_len - 7}} |")
+    lines.append(box_separator(width))
+    return lines
+
+
+def format_metrics_line(prefix: str, metrics: dict) -> str:
+    """Format metrics as pipe-separated line.
+
+    Args:
+        prefix: Line prefix (e.g., "train:", "val:  ")
+        metrics: {metric_name: value} dict
+
+    Returns:
+        Formatted string: "prefix: metric1=0.1234 | metric2=100 | metric3=0.5678"
+    """
+    parts = []
+    for k, v in metrics.items():
+        if isinstance(v, float):
+            parts.append(f"{k}={v:.4f}")
+        else:
+            parts.append(f"{k}={v}")
+    return f"{prefix} {' | '.join(parts)}"
+
+
+def format_epoch_header(epoch: int, total: int) -> str:
+    """Format epoch title: [Epoch 1/100]"""
+    return f"[Epoch {epoch}/{total}]"
+
+
+def format_epoch_separator() -> str:
+    """Format epoch separator: --------------------------------------------------"""
+    return "-" * 50
+
+
+def format_duration(seconds: float) -> str:
+    """Format duration in human-readable form: 1:23:45"""
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}"

@@ -1,0 +1,256 @@
+"""
+Rich Display Utilities Blueprint
+=================================
+Terminal beautification using Rich library.
+Provides panels for config display, model summary, training/inference results,
+and CLI utility functions (success/error/warning messages, doctor output).
+
+Used by:
+  - trainer_{name}.py (before/after training)
+  - predictor_{name}.py (before/after inference)
+  - cli/utils.py (CLI output helpers)
+
+--verbose behavior:
+  ON:  Full Rich panels displayed in terminal + file logs
+  OFF: Only progress bar + status messages in terminal + file logs
+  Log file ALWAYS gets full ASCII box content regardless of --verbose.
+"""
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
+
+
+def print_config_panel(config, model_name: str = None):
+    """Print configuration panel before training/inference.
+
+    Displays all config sections in a blue-bordered panel.
+    Only shown when --verbose is enabled.
+
+    Layout:
+    +----------------------------------------------+
+    | seg Configuration                            |
+    |  MODEL CONFIG                                |
+    |    name              seg                     |
+    |    backbone          unet                    |
+    |  TRAINING CONFIG                              |
+    |    epochs            100                     |
+    |    ...                                        |
+    +----------------------------------------------+
+    """
+    console = Console(stderr=True)
+    sections = config.runtime_config_display_sections()
+
+    table = Table(show_header=False, box=None, padding=(0, 1))
+    table.add_column(style="cyan", justify="right")
+    table.add_column()
+
+    first = True
+    for section_name, items in sections.items():
+        if not first:
+            table.add_row()
+        first = False
+        table.add_row(Text(section_name, style="bold yellow"))
+        if isinstance(items, dict):
+            for key, value in items.items():
+                if isinstance(value, dict) and len(str(value)) > 60:
+                    table.add_row(f"  {key}", str(value)[:57] + "...")
+                else:
+                    table.add_row(f"  {key}", str(value))
+
+    title = f"{model_name} Configuration" if model_name else "Configuration"
+    console.print(Panel(table, title=title, border_style="blue"))
+
+
+def print_model_summary(model, model_name: str = None):
+    """Print model parameter summary panel.
+
+    Layout:
+    +----------------------------------------------+
+    | Model Summary                                |
+    |   Model:           UNet                      |
+    |   Total params:    31,040,769                 |
+    |   Trainable:       31,040,769                 |
+    |   Frozen:          0                          |
+    |   Size:            118.41 MB                  |
+    +----------------------------------------------+
+    """
+    console = Console(stderr=True)
+    total = sum(p.numel() for p in model.parameters())
+    trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    frozen = total - trainable
+    size_mb = sum(p.numel() * p.element_size() for p in model.parameters()) / (1024 * 1024)
+
+    table = Table(show_header=False, box=None, padding=(0, 1))
+    table.add_column(style="cyan", justify="right")
+    table.add_column()
+    table.add_row("Model:", type(model).__name__)
+    table.add_row("Total params:", f"{total:,}")
+    table.add_row("Trainable:", f"{trainable:,}")
+    table.add_row("Frozen:", f"{frozen:,}")
+    table.add_row("Size:", f"{size_mb:.2f} MB")
+
+    title = f"{model_name} Model Summary" if model_name else "Model Summary"
+    console.print(Panel(table, title=title, border_style="blue"))
+
+
+def print_training_results(config, summary: dict, duration_seconds: float):
+    """Print training results summary panel.
+
+    Layout:
+    +----------------------------------------------+
+    | Training Results (green border)              |
+    |   Duration:          0:12:34                  |
+    |   Best Model:        Epoch 85, val_loss=0.03  |
+    |   Total Epochs:      85 (early stopped)       |
+    |   Checkpoint:        experiments/.../best.pth  |
+    |                                              |
+    |   Test Metrics:                               |
+    |     accuracy      0.9712                      |
+    |     auc           0.9834                      |
+    +----------------------------------------------+
+    """
+    from .log_formatter import format_duration
+
+    console = Console(stderr=True)
+    lines = []
+
+    lines.append(("Duration", format_duration(duration_seconds)))
+
+    best_epoch = summary.get("best_epoch")
+    best_metric = summary.get("best_metric")
+    metric_name = summary.get("metric_name", "val_loss")
+    if best_epoch is not None and best_metric is not None:
+        arrow = "\u2193" if summary.get("metric_mode", "min") == "min" else "\u2191"
+        lines.append(("Best Model", f"Epoch {best_epoch}, {metric_name}{arrow}={best_metric:.4f}"))
+
+    total_epochs = summary.get("total_epochs", 0)
+    early_stopped = summary.get("early_stopped", False)
+    suffix = " (early stopped)" if early_stopped else ""
+    lines.append(("Total Epochs", f"{total_epochs}{suffix}"))
+
+    checkpoint_path = summary.get("checkpoint_path")
+    if checkpoint_path:
+        lines.append(("Checkpoint", str(checkpoint_path)))
+
+    test_metrics = summary.get("test_metrics", {})
+    if test_metrics:
+        lines.append(("", ""))
+        lines.append(("Test Metrics", ""))
+        for name in ("accuracy", "auc", "f1", "precision", "recall", "specificity", "sensitivity", "loss"):
+            val = test_metrics.get(name)
+            if val is not None:
+                if isinstance(val, float):
+                    lines.append((f"  {name}", f"{val:.4f}"))
+                else:
+                    lines.append((f"  {name}", str(val)))
+
+    table = Table(show_header=False, box=None, padding=(0, 1))
+    table.add_column(style="cyan", justify="right")
+    table.add_column()
+    for label, value in lines:
+        table.add_row(f"{label}:", value)
+
+    console.print(Panel(table, title="Training Results", border_style="green"))
+
+
+def print_inference_results(config, results_summary: dict, duration_seconds: float):
+    """Print inference results summary panel (green border).
+
+    Similar layout to training results but with inference-specific fields:
+    total samples, positive/negative counts, output directory, and metrics.
+    """
+    from .log_formatter import format_duration
+
+    console = Console(stderr=True)
+    lines = []
+
+    lines.append(("Duration", format_duration(duration_seconds)))
+
+    total = results_summary.get("total_samples", 0)
+    lines.append(("Total Samples", str(total)))
+
+    positive = results_summary.get("positive_predictions", 0)
+    negative = results_summary.get("negative_predictions", 0)
+    if total > 0:
+        lines.append(("Positive", f"{positive} ({100*positive/total:.1f}%)"))
+        lines.append(("Negative", f"{negative} ({100*negative/total:.1f}%)"))
+    lines.append(("Output", str(results_summary.get("output_dir", ""))))
+
+    metrics = results_summary.get("metrics", {})
+    if metrics:
+        lines.append(("", ""))
+        for name, val in metrics.items():
+            if isinstance(val, float):
+                lines.append((f"  {name}", f"{val:.4f}"))
+            else:
+                lines.append((f"  {name}", str(val)))
+
+    table = Table(show_header=False, box=None, padding=(0, 1))
+    table.add_column(style="cyan", justify="right")
+    table.add_column()
+    for label, value in lines:
+        table.add_row(f"{label}:", value)
+
+    console.print(Panel(table, title="Prediction Results", border_style="green"))
+
+
+# ---------------------------------------------------------------------------
+# CLI Utility Functions
+# ---------------------------------------------------------------------------
+
+def print_cli_header(project_name: str, version: str, command: str):
+    """Print CLI command header panel (blue border).
+
+    Layout:
+    +----------------------------------------------+
+    |  my-project  v0.1.0                          |
+    |  Command: train seg                          |
+    +----------------------------------------------+
+    """
+    console = Console(stderr=True)
+    content = Text(f"\n  {project_name}  v{version}\n  Command: {command}\n")
+    console.print(Panel(content, border_style="blue"))
+
+
+def print_cli_success(message: str):
+    """Print success message with check icon."""
+    Console(stderr=True).print(f"[bold green]\u2714[/] {message}")
+
+
+def print_cli_error(message: str):
+    """Print error message with cross icon."""
+    Console(stderr=True).print(f"[bold red]\u2716[/] {message}")
+
+
+def print_cli_warning(message: str):
+    """Print warning message with warning icon."""
+    Console(stderr=True).print(f"[bold yellow]\u26A0[/] {message}")
+
+
+def print_doctor_result(checks: list):
+    """Print doctor command results as a Rich table.
+
+    Args:
+        checks: List of dicts with keys: status (pass/warn/fail), name, detail
+
+    Layout:
+    +----------------------------------------------+
+    | ✔  Python          3.10.12                    |
+    | ✔  PyTorch         2.6.0+cu121                |
+    | ⚠  sklearn         not installed              |
+    | ✖  config file     not found                  |
+    +----------------------------------------------+
+    """
+    console = Console(stderr=True)
+    table = Table(show_header=False, box=None, padding=(0, 2))
+    table.add_column(width=6)
+    table.add_column(style="bold", min_width=20)
+    table.add_column()
+
+    for check in checks:
+        status = check["status"]
+        icon = {"pass": "[green]\u2714[/]", "warn": "[yellow]\u26A0[/]", "fail": "[red]\u2716[/]"}[status]
+        table.add_row(icon, check["name"], check.get("detail", ""))
+
+    console.print(Panel(table, title="Environment Check", border_style="blue"))

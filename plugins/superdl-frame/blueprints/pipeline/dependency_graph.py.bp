@@ -1,0 +1,143 @@
+"""
+Dependency Graph Blueprint
+===========================
+Model dependency graph with topological sort and cycle detection.
+Used by TrainPipeline and PredictPipeline to determine execution order.
+
+Config format (from pipeline_config.yaml):
+  pipeline:
+    models:
+      - name: seg
+        dependencies: []
+      - name: cls_a
+        dependencies: [seg]
+      - name: cls_b
+        dependencies: [seg]
+
+Usage:
+    graph = DependencyGraph(config.pipeline["models"])
+    order = graph.topological_sort()  # ["seg", "cls_a", "cls_b"]
+    errors = graph.validate()          # [] if valid
+"""
+from collections import defaultdict
+from typing import List, Dict, Any
+
+
+class DependencyGraph:
+    """Model dependency graph supporting topological sort and cycle detection."""
+
+    def __init__(self, model_defs: List[Dict[str, Any]]):
+        """
+        Args:
+            model_defs: pipeline.models config list
+                [{"name": "seg", "dependencies": []}, ...]
+        """
+        self.model_names = [m["name"] for m in model_defs]
+        self.adj = defaultdict(list)  # adj[A] = [B, C] means A depends on B, C
+        for m in model_defs:
+            name = m["name"]
+            deps = m.get("dependencies", [])
+            self.adj[name] = list(deps)
+
+    def topological_sort(self) -> List[str]:
+        """Return training execution order via topological sort (Kahn's algorithm).
+
+        Returns:
+            List of model names in execution order.
+
+        Raises:
+            ValueError: If cycle detected in dependency graph.
+        """
+        in_degree = defaultdict(int)
+        for name in self.model_names:
+            in_degree[name] = 0
+
+        for name in self.model_names:
+            for dep in self.adj[name]:
+                in_degree[name] += 1
+
+        # Start with nodes that have no dependencies
+        queue = [n for n in self.model_names if in_degree[n] == 0]
+        result = []
+
+        while queue:
+            # Sort for deterministic order
+            queue.sort()
+            node = queue.pop(0)
+            result.append(node)
+
+            # Reduce in-degree for nodes that depend on this one
+            for name in self.model_names:
+                if node in self.adj[name]:
+                    in_degree[name] -= 1
+                    if in_degree[name] == 0:
+                        queue.append(name)
+
+        if len(result) != len(self.model_names):
+            remaining = [n for n in self.model_names if n not in result]
+            raise ValueError(f"Circular dependency detected among models: {remaining}")
+
+        return result
+
+    def validate(self) -> List[str]:
+        """Validate the dependency graph.
+
+        Returns:
+            List of error messages. Empty list if valid.
+        """
+        errors = []
+
+        # Check for references to non-existent models
+        all_names = set(self.model_names)
+        for name in self.model_names:
+            for dep in self.adj[name]:
+                if dep not in all_names:
+                    errors.append(
+                        f"Model '{name}' depends on '{dep}', but '{dep}' is not defined"
+                    )
+
+        # Check for self-dependencies
+        for name in self.model_names:
+            if name in self.adj[name]:
+                errors.append(f"Model '{name}' has a self-dependency")
+
+        # Check for cycles (try topological sort)
+        try:
+            self.topological_sort()
+        except ValueError as e:
+            errors.append(str(e))
+
+        return errors
+
+    def get_dependencies(self, model_name: str) -> List[str]:
+        """Return direct dependencies for a model.
+
+        Args:
+            model_name: Model name.
+
+        Returns:
+            List of dependency model names.
+        """
+        return list(self.adj.get(model_name, []))
+
+    def get_all_dependents(self, model_name: str) -> List[str]:
+        """Return all models that depend on the given model (directly or transitively).
+
+        Useful for determining which models need retraining when a model changes.
+        """
+        dependents = []
+        for name in self.model_names:
+            if model_name in self._transitive_deps(name):
+                dependents.append(name)
+        return dependents
+
+    def _transitive_deps(self, model_name: str) -> set:
+        """Get all transitive dependencies for a model."""
+        visited = set()
+        stack = list(self.adj.get(model_name, []))
+        while stack:
+            dep = stack.pop()
+            if dep not in visited:
+                visited.add(dep)
+                stack.extend(self.adj.get(dep, []))
+        return visited

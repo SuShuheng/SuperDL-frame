@@ -15,11 +15,37 @@ app.add_typer(train_app, name="train")
 app.add_typer(predict_app, name="pred")
 app.add_typer(get_app, name="get", hidden=True)
 
+# <<CONDITIONAL_SLOT:cli_config_commands:cli_config>>
+# from .config_cmd import config_app
+# app.add_typer(config_app, name="config")
+# <</CONDITIONAL_SLOT:cli_config_commands:cli_config>>
+
+# <<CONDITIONAL_SLOT:cli_exp_commands:cli_exp_train>>
+# from .exp_cmd import exp_app
+# app.add_typer(exp_app, name="exp")
+# <</CONDITIONAL_SLOT:cli_exp_commands:cli_exp_train>>
+
+# <<CONDITIONAL_SLOT:cli_ckpt_commands:cli_ckpt>>
+# from .ckpt_cmd import ckpt_app
+# app.add_typer(ckpt_app, name="ckpt")
+# <</CONDITIONAL_SLOT:cli_ckpt_commands:cli_ckpt>>
+
+# <<CONDITIONAL_SLOT:cli_data_commands:cli_data>>
+# from .data_cmd import data_app
+# app.add_typer(data_app, name="data")
+# <</CONDITIONAL_SLOT:cli_data_commands:cli_data>>
+
 @app.command()
 def version():
     """Show version."""
     from src import __version__
     typer.echo(f"{__version__}")
+
+@app.command()
+def doctor():
+    """Check environment and dependencies."""
+    from .doctor_impl import run_doctor
+    run_doctor()
 
 def run():
     app()

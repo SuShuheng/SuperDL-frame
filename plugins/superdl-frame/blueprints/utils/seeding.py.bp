@@ -1,59 +1,70 @@
 """
-Seeding Blueprint
-=================
-Reproducibility utilities for random seed management.
+Seeding Utilities Blueprint
+===========================
+Three-level seed management for reproducibility.
+
+Levels:
+  1. random_seed  - Global: numpy, random, torch, cuda. Set once at program start.
+  2. split_seed   - Data split: independent from global. Hyperparam tuning won't change splits.
+  3. init_seed    - Per-model: torch weight init. Retraining one model won't affect others.
+
+Config (pipeline_config.yaml):
+  seeding:
+    random_seed: 42
+    split_seed: 2024
+    init_seed:                  # Multi-model: dict {name: seed}
+      seg: 1001                 # Single-model: int value
+      cls_a: 1002
+
+Usage:
+    from src.utils.seeding import set_global_seed, set_split_seed, set_init_seed
+
+    set_global_seed(config.seeding.random_seed)
+    set_split_seed(config.seeding.split_seed)
+    set_init_seed(config.seeding.init_seed[model_name])
 """
-import os
 import random
 import numpy as np
 import torch
-from typing import Optional
+import os
 
 
-def set_seed(seed: int = 42, deterministic: bool = True):
-    """Set random seed across all libraries for reproducibility.
+def set_global_seed(seed: int):
+    """Set global random seed for numpy, random, torch, cuda.
 
-    Args:
-        seed: Random seed value.
-        deterministic: If True, disable cuDNN auto-tuner for determinism.
+    Called once at program start.
     """
+    if seed is None:
+        return
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
     os.environ['PYTHONHASHSEED'] = str(seed)
-
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed(seed)
-        torch.cuda.manual_seed_all(seed)
-
-    if deterministic:
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
 
 
-def make_dataloader_generator(seed: int = 42) -> torch.Generator:
-    """Create a seeded torch.Generator for DataLoader reproducibility.
+def set_split_seed(seed: int):
+    """Set seed for data splitting operations.
 
-    Args:
-        seed: Random seed for the generator.
-
-    Returns:
-        Seeded torch.Generator instance.
+    Independent from global seed so that changing hyperparameters
+    does not change data splits. Called before DataSplitter.split().
     """
-    g = torch.Generator()
-    g.manual_seed(seed)
-    return g
+    if seed is None:
+        return
+    random.seed(seed)
+    np.random.seed(seed)
 
 
-def seed_worker(worker_id: int):
-    """DataLoader worker init function for per-worker seeding.
+def set_init_seed(seed: int):
+    """Set seed for model weight initialization.
 
-    Usage:
-        DataLoader(..., worker_init_fn=seed_worker)
-
-    Args:
-        worker_id: Worker index assigned by DataLoader.
+    Per-model seed. Called before model creation to ensure
+    deterministic weight init. Retraining one model does not
+    affect other models' initial weights.
     """
-    worker_seed = torch.initial_seed() % (2**31)
-    np.random.seed(worker_seed)
-    random.seed(worker_seed)
+    if seed is None:
+        return
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)

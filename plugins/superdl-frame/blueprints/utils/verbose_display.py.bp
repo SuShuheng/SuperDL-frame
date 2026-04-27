@@ -1,0 +1,192 @@
+"""
+Verbose Display Blueprint
+==========================
+Two display implementations:
+  1. VerboseLiveDisplay  - Full Rich Live with progress bar + scrollable log panel (--verbose ON)
+  2. SilentProgressBar   - Minimal progress bar only (--verbose OFF)
+
+Both implement the same interface:
+  start(total_epochs, initial=0)
+  update_progress(advance=0, postfix="", **kwargs)
+  add_log(message)
+  stop()
+
+Factory function:
+  display = create_display(verbose=True)  -> VerboseLiveDisplay
+  display = create_display(verbose=False) -> SilentProgressBar
+
+--verbose ON terminal:
+  +----------------------------------------------+
+  | Epochs ████░░  65% (65/100) loss=0.03 ...     |
+  +----------------------------------------------+
+  | Training Log (scrollable, latest 30 lines)    |
+  | ...                                           |
+  +----------------------------------------------+
+
+--verbose OFF terminal:
+  Epochs ████░░  65% (65/100)  0:25:12
+"""
+import logging
+import threading
+from typing import Optional
+
+from rich.console import Console, Group
+from rich.live import Live
+from rich.panel import Panel
+from rich.progress import BarColumn, Progress, TextColumn, TimeElapsedColumn
+from rich.text import Text
+
+
+class VerboseLiveDisplay:
+    """Rich Live display with progress bar and scrollable log panel.
+
+    Layout:
+      Top:    Progress bar (3 rows)
+      Bottom: Training log panel (max_log_lines rows, auto-scroll)
+    """
+
+    def __init__(self, max_log_lines: int = 30):
+        self.max_log_lines = max_log_lines
+        self.log_lines = []
+        self.task_id = None
+        self._lock = threading.Lock()
+
+        self.progress = Progress(
+            TextColumn("[bold blue]{task.description}", justify="right"),
+            BarColumn(bar_width=None),
+            TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+            TextColumn("({task.completed}/{task.total})", justify="right"),
+            "  ",
+            TextColumn("{task.fields[postfix]}", style="cyan"),
+            "  ",
+            TimeElapsedColumn(),
+            console=Console(stderr=True),
+        )
+        self.live: Optional[Live] = None
+
+    def start(self, total_epochs: int, initial: int = 0):
+        self.task_id = self.progress.add_task(
+            "Epochs", total=total_epochs, completed=initial, postfix=""
+        )
+        self.live = Live(
+            self._build_renderable(),
+            refresh_per_second=4,
+            console=Console(stderr=True),
+            vertical_overflow="visible",
+        )
+        self.live.start()
+
+    def update_progress(self, advance: int = 0, postfix: str = "", **kwargs):
+        if self.task_id is not None:
+            update_kwargs = {}
+            if advance:
+                update_kwargs["advance"] = advance
+            if postfix:
+                update_kwargs["postfix"] = postfix
+            update_kwargs.update(kwargs)
+            self.progress.update(self.task_id, **update_kwargs)
+        self._refresh()
+
+    def add_log(self, message: str):
+        with self._lock:
+            self.log_lines.append(message)
+            if len(self.log_lines) > self.max_log_lines * 2:
+                self.log_lines = self.log_lines[-self.max_log_lines:]
+        self._refresh()
+
+    def stop(self):
+        if self.live is not None:
+            self.live.stop()
+
+    def _refresh(self):
+        if self.live is not None:
+            self.live.update(self._build_renderable())
+
+    def _build_renderable(self):
+        return Group(
+            self.progress,
+            self._build_log_panel(),
+        )
+
+    def _build_log_panel(self):
+        with self._lock:
+            visible = self.log_lines[-self.max_log_lines:]
+        content = Text("\n".join(visible) if visible else "", style="white")
+        return Panel(
+            content,
+            title="[bold]Training Log[/]",
+            border_style="blue",
+            height=self.max_log_lines + 2,
+            padding=(0, 1),
+        )
+
+
+class SilentProgressBar:
+    """Minimal progress bar for non-verbose mode.
+
+    Shows only: Epochs ████░░  65% (65/100)  0:25:12
+    No log panel. add_log() is a no-op.
+    """
+
+    def __init__(self):
+        self.progress = Progress(
+            TextColumn("[bold blue]{task.description}", justify="right"),
+            BarColumn(bar_width=None),
+            TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
+            TextColumn("({task.completed}/{task.total})", justify="right"),
+            "  ",
+            TimeElapsedColumn(),
+            console=Console(stderr=True),
+        )
+        self.task_id = None
+
+    def start(self, total_epochs: int, initial: int = 0):
+        self.progress.start()
+        self.task_id = self.progress.add_task(
+            "Epochs", total=total_epochs, completed=initial
+        )
+
+    def update_progress(self, advance: int = 0, postfix: str = "", **kwargs):
+        if self.task_id is not None and advance:
+            self.progress.update(self.task_id, advance=advance)
+
+    def add_log(self, message: str):
+        """Silent mode ignores log messages."""
+        pass
+
+    def stop(self):
+        self.progress.stop()
+
+
+class LiveDisplayLogHandler(logging.Handler):
+    """Logging handler that redirects log messages into VerboseLiveDisplay."""
+
+    def __init__(self, display: VerboseLiveDisplay):
+        super().__init__()
+        self.display = display
+
+    def emit(self, record):
+        try:
+            msg = self.format(record)
+            # Strip Rich markup tags for log panel display
+            clean = msg
+            for tag in ("[bold]", "[/]", "[green]", "[red]", "[yellow]", "[cyan]", "[blue]"):
+                clean = clean.replace(tag, "")
+            self.display.add_log(clean)
+        except Exception:
+            pass
+
+
+def create_display(verbose: bool):
+    """Factory: create display based on verbose flag.
+
+    Args:
+        verbose: True -> VerboseLiveDisplay (full panels)
+                 False -> SilentProgressBar (progress bar only)
+
+    Returns:
+        Display object with start/update_progress/add_log/stop interface.
+    """
+    if verbose:
+        return VerboseLiveDisplay(max_log_lines=30)
+    return SilentProgressBar()

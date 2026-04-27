@@ -1,6 +1,6 @@
 # Module Registry
 
-This document lists all modules available in superdl-frame v0.1.0, their dependencies, and conflict detection rules.
+This document lists all modules available in superdl-frame, their dependencies, and conflict detection rules.
 
 ## Core Modules (Always Included)
 
@@ -155,3 +155,68 @@ The v0.1.0 release supports:
 | agent_workflow | Optional | No |
 | testing | Optional | No |
 | packaging | Optional | No |
+
+## v0.2.0 Additions
+
+### New Core Modules
+
+#### pipeline
+- **Dependencies:** `cli_base`, `checkpoint_resume`
+- **Description:** Multi-model orchestration. Provides `DependencyGraph` for topological sort, `TrainPipeline` for ordered training, and `PredictPipeline` for ordered inference. Only generated for multi-model projects.
+- **Blueprints:** `pipeline/dependency_graph.py.bp`, `pipeline/train_pipeline.py.bp`, `pipeline/predict_pipeline.py.bp`
+
+#### cli_doctor
+- **Dependencies:** `cli_base`
+- **Description:** Environment check command. Validates Python, PyTorch, CUDA, dependencies, and project status. Detection items are user-configured during CLI design phase.
+
+### New Optional Modules
+
+#### cli_config
+- **Dependencies:** `cli_base`
+- **Description:** Config management commands: export template, validate, show effective config.
+
+#### cli_exp_train
+- **Dependencies:** `cli_base`
+- **Description:** Training experiment management: list experiments, view summary, compare, clean. Depends on experiment folder structure defined in Phase 6.
+
+#### cli_exp_pred
+- **Dependencies:** `cli_base`
+- **Description:** Inference result management: view summary, compare, export.
+
+#### cli_ckpt
+- **Dependencies:** `cli_base`
+- **Description:** Checkpoint management: list, info (details), export best.
+
+#### cli_data
+- **Dependencies:** `cli_base`
+- **Description:** Data management: check completeness, split info, statistics.
+
+### v0.2.0 Module Availability Matrix
+
+| Module | Core/Optional | Single-Model | Multi-Model |
+|--------|---------------|-------------|-------------|
+| pipeline | Core (multi-model only) | No | Yes |
+| cli_doctor | Core | Yes | Yes |
+| cli_config | Optional | Yes | Yes |
+| cli_exp_train | Optional | Yes | Yes |
+| cli_exp_pred | Optional | Yes | Yes |
+| cli_ckpt | Optional | Yes | Yes |
+| cli_data | Optional | Yes | Yes |
+
+### v0.2.0 Conflict Detection Rules
+
+| Condition | Action | Severity |
+|-----------|--------|----------|
+| `cli_exp_train` or `cli_exp_pred` selected without architecture review phase | Warn: experiment folder structure may not be defined | Warning |
+| Multi-model with `memory_preload` | Warn: each model gets independent preloader | Info |
+| `pipeline` module in single-model project | Skip: pipeline only generated for multi-model | Auto-resolve |
+
+### Per-Model Optional Module Generation
+
+When optional modules are selected in multi-model projects, they generate per-model files:
+
+| Module | Per-Model Blueprint | Naming Pattern |
+|--------|---------------------|----------------|
+| `memory_preload` | `data/memory_preloader.py.bp` | `memory_preloader_{name}.py` |
+| `augmentation` | `data/augmentation.py.bp` | `augmentation_{name}.py` |
+| `postprocessing` | `prediction/postprocessing.py.bp` | `postprocessing_{name}.py` |
