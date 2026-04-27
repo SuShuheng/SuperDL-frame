@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "superdl-frame",
-      "description": "Interactive 8-phase guided workflow for generating complete ML training packages from model architecture and data preprocessing specifications.",
+      "description": "Interactive ML project scaffolding. Supports single-model and multi-model projects with Rich terminal beautification, dependency-aware pipeline orchestration, and complete Python package generation.",
       "category": "development",
       "source": "./plugins/superdl-frame",
       "homepage": "https://github.com/SuShuheng/SuperDL-frame"

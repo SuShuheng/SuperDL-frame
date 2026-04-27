@@ -1,7 +1,7 @@
 {
   "name": "superdl-frame",
-  "description": "Interactive model project scaffolding plugin. Collects model architecture and data preprocessing requirements, generates complete Python package projects with CLI, training, prediction, and optional Agent workflow.",
-  "version": "0.1.0",
+  "description": "Interactive ML project scaffolding plugin. Supports single-model (v0.1.0) and multi-model (v0.2.0) projects. Generates complete Python packages with CLI, training, prediction, Rich terminal beautification, dependency-aware pipeline orchestration, and optional Agent workflow.",
+  "version": "0.2.0",
   "author": {
     "name": "SuShuHeng"
   },
@@ -13,7 +13,9 @@
     "medical-imaging",
     "project-generator",
     "pytorch",
-    "deep-learning"
+    "deep-learning",
+    "multi-model",
+    "pipeline"
   ],
   "homepage": "https://github.com/SuShuheng/SuperDL-frame",
   "repository": "https://github.com/SuShuheng/SuperDL-frame"
