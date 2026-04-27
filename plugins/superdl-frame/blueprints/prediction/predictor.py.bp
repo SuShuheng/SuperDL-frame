@@ -26,11 +26,13 @@ class Predictor:
         model: Trained model (nn.Module).
         preprocessor: Preprocessor for input processing.
         device: Target device string.
+        model_name: Optional model name for multi-model projects.
     """
 
-    def __init__(self, config, model, preprocessor=None, device='auto'):
+    def __init__(self, config, model, preprocessor=None, device='auto', model_name=None):
         self.config = config
         self.model = model
+        self.model_name = model_name or getattr(config.model, 'name', None)
         self.preprocessor = preprocessor
         self.device = self._resolve_device(device)
         self.model.to(self.device)

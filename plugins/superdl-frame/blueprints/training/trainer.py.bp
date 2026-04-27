@@ -5,8 +5,10 @@ Generic single-model training loop with AMP, gradient clipping,
 checkpointing, and early stopping.
 
 Uses getattr() for config access to be compatible with dataclass-based Config.
+Supports multi-model projects via model_name parameter.
 """
 import copy
+import json
 import logging
 import os
 import time
@@ -35,11 +37,14 @@ class Trainer:
         train_loader: DataLoader for training data.
         val_loader: DataLoader for validation data.
         test_loader: Optional DataLoader for test data.
+        model_name: Optional model name for multi-model projects. Used in logging
+                    and checkpoint file naming.
     """
 
-    def __init__(self, config, model, train_loader, val_loader, test_loader=None):
+    def __init__(self, config, model, train_loader, val_loader, test_loader=None, model_name=None):
         self.config = config
         self.model = model
+        self.model_name = model_name or getattr(config.model, 'name', 'model')
         self.train_loader = train_loader
         self.val_loader = val_loader
         self.test_loader = test_loader
@@ -81,8 +86,26 @@ class Trainer:
 
         # Output directories
         ckpt_dir = getattr(config.experiment, 'checkpoint_dir', 'experiments/checkpoints')
+        # Multi-model: use model-specific checkpoint subdir
+        if self.model_name and self.model_name != 'model':
+            ckpt_dir = os.path.join(ckpt_dir, self.model_name)
         self.checkpoint_dir = Path(ckpt_dir)
         self.checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+        # ProjectLogger for structured dual-channel logging
+        self._project_logger = None
+        log_dir = getattr(config.experiment, 'log_dir', None)
+        _verbose = getattr(config.monitoring, 'verbose', False)
+        if log_dir:
+            try:
+                from src.utils.logger import ProjectLogger
+                self._project_logger = ProjectLogger(
+                    name=f"training.{self.model_name}",
+                    log_dir=log_dir,
+                    verbose=_verbose,
+                )
+            except ImportError:
+                pass
 
         # Model selection config
         ms_cfg = getattr(config.monitoring, 'model_selection', {})
@@ -96,14 +119,48 @@ class Trainer:
 
     def train(self) -> Dict:
         """Run the full training loop. Returns summary dict."""
+        import csv
+
         epochs = getattr(self.config.training, 'epochs', 100)
+        verbose = getattr(self.config.monitoring, 'verbose', False)
 
         # Resume from latest checkpoint
         resume_path = self.checkpoint_dir / "latest_model.pth"
         if resume_path.exists():
             self.load_checkpoint(str(resume_path), resume=True)
 
-        logger.info("Starting training: %d epochs, device=%s", epochs, self.device)
+        logger.info(
+            "Starting training [%s]: %d epochs, device=%s",
+            self.model_name, epochs, self.device,
+        )
+
+        # Before start: config panel + model summary (Rich if verbose, file always)
+        if verbose:
+            try:
+                from src.utils.rich_display import print_config_panel, print_model_summary
+                print_config_panel(self.config, model_name=self.model_name)
+                print_model_summary(self.model, self.model_name)
+            except ImportError:
+                pass
+
+        if self._project_logger:
+            self._project_logger.log_section_box(
+                "TRAINING START",
+                {"model": self.model_name, "epochs": epochs, "device": str(self.device)},
+            )
+
+        # Start display (VerboseLiveDisplay or SilentProgressBar)
+        display = None
+        try:
+            from src.utils.verbose_display import create_display
+            display = create_display(verbose)
+        except ImportError:
+            pass
+        if display:
+            display.start(total_epochs=epochs, initial=self.current_epoch)
+
+        early_stopped = False
+        best_epoch = None
 
         for epoch in range(self.current_epoch, epochs):
             self.current_epoch = epoch
@@ -118,12 +175,26 @@ class Trainer:
             combined["time"] = time.time() - epoch_start
 
             # <<SLOT:epoch_logging>>
-            parts = [f"Epoch {epoch}/{epochs}"]
+            parts = [f"[{self.model_name}] Epoch {epoch}/{epochs}"]
             for k, v in combined.items():
                 if isinstance(v, float):
                     parts.append(f"{k}={v:.4f}")
             logger.info(" | ".join(parts))
             # <</SLOT:epoch_logging>>
+
+            # Structured logging via ProjectLogger if available
+            if self._project_logger:
+                self._project_logger.log_epoch_metrics(
+                    epoch, epochs, train_metrics, val_metrics,
+                )
+
+            # Update progress display
+            if display:
+                postfix = "  ".join(
+                    f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}"
+                    for k, v in train_metrics.items()
+                )
+                display.update_progress(advance=1, postfix=postfix)
 
             # Track best
             metric_val = combined.get(self.metric_name)
@@ -139,6 +210,9 @@ class Trainer:
                     self.best_metric = metric_val
                     is_best = True
 
+            if is_best:
+                best_epoch = epoch
+
             self.history.append(combined)
 
             # Save checkpoints
@@ -153,6 +227,7 @@ class Trainer:
             if self.early_stopping is not None and metric_val is not None:
                 if self.early_stopping(metric_val):
                     logger.info("Early stopping triggered at epoch %d", epoch + 1)
+                    early_stopped = True
                     break
             # <</CONDITIONAL_SLOT:early_stopping_check:early_stopping>>
 
@@ -163,12 +238,47 @@ class Trainer:
                 else:
                     self.scheduler.step()
 
+        # Stop display
+        if display:
+            display.stop()
+
+        total_duration = sum(h.get("time", 0) for h in self.history)
+        best_checkpoint = str(self.checkpoint_dir / "best_model.pth")
+
         summary = {
+            "model_name": self.model_name,
             "total_epochs": len(self.history),
+            "early_stopped": early_stopped,
+            "best_epoch": best_epoch,
             "best_metric": self.best_metric,
+            "metric_name": self.metric_name,
+            "metric_mode": self.metric_mode,
+            "checkpoint_path": best_checkpoint,
             "history": self.history,
         }
-        logger.info("Training complete. Best %s: %.6f", self.metric_name, self.best_metric or 0)
+        logger.info(
+            "Training complete [%s]. Best %s: %.6f",
+            self.model_name, self.metric_name, self.best_metric or 0,
+        )
+
+        # Structured completion logging
+        if self._project_logger:
+            self._project_logger.log_training_complete(summary)
+
+        # Write metrics_history.csv
+        self._save_metrics_csv()
+
+        # Rich training results if verbose
+        if verbose:
+            try:
+                from src.utils.rich_display import print_training_results
+                print_training_results(self.config, summary, total_duration)
+            except ImportError:
+                pass
+
+        # Write training_report.json
+        self._save_training_report(summary, total_duration)
+
         return summary
 
     def train_epoch(self, epoch: int) -> Dict:
@@ -292,6 +402,86 @@ class Trainer:
         elif activation == "softmax":
             return torch.softmax(logits, dim=-1)
         return logits
+
+    # -- Output files -----------------------------------------------------
+
+    def _save_metrics_csv(self):
+        """Save per-epoch metrics to metrics_history.csv."""
+        import csv
+
+        if not self.history:
+            return
+
+        log_dir = getattr(self.config.experiment, 'log_dir', None)
+        if not log_dir:
+            return
+
+        csv_path = os.path.join(log_dir, "metrics_history.csv")
+        all_keys = sorted(
+            {k for h in self.history for k in h.keys() if k != "history"}
+        )
+        # Ensure epoch is first column
+        fieldnames = ["epoch"] + [k for k in all_keys if k != "epoch"]
+
+        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+            writer.writeheader()
+            for row in self.history:
+                writer.writerow(row)
+
+        logger.info("Metrics history saved to %s", csv_path)
+
+    def _save_training_report(self, summary: dict, total_duration: float):
+        """Save detailed training report JSON."""
+        from src.utils.log_formatter import format_duration
+
+        log_dir = getattr(self.config.experiment, 'log_dir', None)
+        if not log_dir:
+            return
+
+        report = {
+            "model_name": summary.get("model_name", ""),
+            "total_epochs": summary.get("total_epochs", 0),
+            "early_stopped": summary.get("early_stopped", False),
+            "duration_seconds": total_duration,
+            "duration_human": format_duration(total_duration),
+            "best_epoch": summary.get("best_epoch"),
+            "best_metric_name": summary.get("metric_name", "val_loss"),
+            "best_metric_value": summary.get("best_metric"),
+            "best_checkpoint": summary.get("checkpoint_path", ""),
+        }
+
+        # Add test metrics from last epoch if available
+        last = self.history[-1] if self.history else {}
+        test_metrics = {}
+        for key in ("val_accuracy", "val_auc", "val_loss"):
+            if key in last:
+                metric_key = key.replace("val_", "")
+                test_metrics[metric_key] = last[key]
+        if test_metrics:
+            report["test_metrics"] = test_metrics
+
+        # Key file paths
+        report["key_files"] = {
+            "best_checkpoint": summary.get("checkpoint_path", ""),
+            "metrics_history": os.path.join(log_dir, "metrics_history.csv"),
+        }
+        config_snap = getattr(self.config.experiment, 'save_dir', 'experiments')
+        report["key_files"]["config_snapshot"] = os.path.join(
+            config_snap,
+            getattr(self.config.experiment, 'name', 'experiment'),
+            "pipeline_config_snapshot.yaml",
+        )
+
+        report_path = os.path.join(
+            getattr(self.config.experiment, 'result_dir', log_dir),
+            "training_report.json",
+        )
+        os.makedirs(os.path.dirname(report_path), exist_ok=True)
+        with open(report_path, "w", encoding="utf-8") as f:
+            json.dump(report, f, indent=2, ensure_ascii=False, default=str)
+
+        logger.info("Training report saved to %s", report_path)
 
     # -- Checkpointing -----------------------------------------------------
 

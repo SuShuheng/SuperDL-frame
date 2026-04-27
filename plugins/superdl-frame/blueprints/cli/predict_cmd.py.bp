@@ -5,15 +5,51 @@ from typing import Optional
 predict_app = typer.Typer(help="Run predictions")
 
 
-@predict_app.command()
-def run(
+@predict_app.command("all")
+def predict_all(
+    config: str = typer.Option("configs/", help="Config directory path"),
+    data: str = typer.Option("dataset/data", "--data", "-d", help="Data directory"),
+    output: str = typer.Option("output", "--output", "-o", help="Output directory"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+):
+    """Run prediction for all models in inference order."""
+    from .predict_impl import dispatch_prediction_all
+    dispatch_prediction_all(
+        config_path=config,
+        data_path=data,
+        output_dir=output,
+        verbose=verbose,
+    )
+
+
+@predict_app.command("model")
+def predict_model(
+    name: str = typer.Argument(..., help="Model name to predict with"),
+    config: str = typer.Option("configs/", help="Config directory path"),
+    data: str = typer.Option("dataset/data", "--data", "-d", help="Data directory"),
+    output: str = typer.Option("output", "--output", "-o", help="Output directory"),
+    verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+):
+    """Run prediction for a specific model."""
+    from .predict_impl import dispatch_prediction_single
+    dispatch_prediction_single(
+        model_name=name,
+        config_path=config,
+        data_path=data,
+        output_dir=output,
+        verbose=verbose,
+    )
+
+
+@predict_app.command("run")
+def predict_run(
     config: Optional[str] = typer.Option(None, "--config", "-c", help="Config directory"),
     model: Optional[str] = typer.Option(None, "--model", "-m", help="Checkpoint path"),
     data: str = typer.Option("dataset/data", "--data", "-d", help="Data directory"),
     output: str = typer.Option("output", "--output", "-o", help="Output directory"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
 ):
-    """Run model prediction."""
+    """Run single-model prediction (v0.1.0 compatible)."""
     from .predict_impl import dispatch_prediction
     dispatch_prediction(
         config_path=config,

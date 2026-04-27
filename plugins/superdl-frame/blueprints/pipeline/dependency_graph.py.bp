@@ -34,10 +34,13 @@ class DependencyGraph:
         """
         self.model_names = [m["name"] for m in model_defs]
         self.adj = defaultdict(list)  # adj[A] = [B, C] means A depends on B, C
+        self.reverse_adj = defaultdict(list)  # reverse_adj[B] = [A] means A depends on B
         for m in model_defs:
             name = m["name"]
             deps = m.get("dependencies", [])
             self.adj[name] = list(deps)
+            for dep in deps:
+                self.reverse_adj[dep].append(name)
 
     def topological_sort(self) -> List[str]:
         """Return training execution order via topological sort (Kahn's algorithm).
@@ -67,11 +70,10 @@ class DependencyGraph:
             result.append(node)
 
             # Reduce in-degree for nodes that depend on this one
-            for name in self.model_names:
-                if node in self.adj[name]:
-                    in_degree[name] -= 1
-                    if in_degree[name] == 0:
-                        queue.append(name)
+            for dependent in self.reverse_adj.get(node, []):
+                in_degree[dependent] -= 1
+                if in_degree[dependent] == 0:
+                    queue.append(dependent)
 
         if len(result) != len(self.model_names):
             remaining = [n for n in self.model_names if n not in result]
@@ -127,11 +129,11 @@ class DependencyGraph:
         """
         dependents = []
         for name in self.model_names:
-            if model_name in self._transitive_deps(name):
+            if model_name in self.get_transitive_deps(name):
                 dependents.append(name)
         return dependents
 
-    def _transitive_deps(self, model_name: str) -> set:
+    def get_transitive_deps(self, model_name: str) -> set:
         """Get all transitive dependencies for a model."""
         visited = set()
         stack = list(self.adj.get(model_name, []))

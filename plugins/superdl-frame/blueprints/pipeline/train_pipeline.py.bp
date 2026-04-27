@@ -137,7 +137,7 @@ class TrainPipeline:
     def _get_model_order(self, model_name: str) -> List[str]:
         """Get training order for a specific model (includes all deps)."""
         full_order = self.graph.topological_sort()
-        deps = self.graph._transitive_deps(model_name)
+        deps = self.graph.get_transitive_deps(model_name)
         deps.add(model_name)
         return [m for m in full_order if m in deps]
 

@@ -2,6 +2,11 @@
 
 Orchestrates the prediction pipeline: config loading, model loading,
 batch prediction, and result output.
+
+Supports both single-model and multi-model projects:
+  - dispatch_prediction():        Single-model prediction (v0.1.0 compatible).
+  - dispatch_prediction_all():    Predict all models via PredictPipeline.
+  - dispatch_prediction_single(): Predict with a specific model.
 """
 import os
 import glob
@@ -17,7 +22,7 @@ def dispatch_prediction(
     output_dir="output",
     verbose=False,
 ):
-    """Run the prediction pipeline.
+    """Run the single-model prediction pipeline.
 
     Args:
         config_path: Path to config YAML directory or file.
@@ -71,3 +76,61 @@ def dispatch_prediction(
     # Save results
     predictor.save_results(results_df, output_dir)
     logger.info("Results saved to %s", output_dir)
+
+
+def dispatch_prediction_all(
+    config_path="configs/",
+    data_path="dataset/data",
+    output_dir="output",
+    verbose=False,
+):
+    """Run prediction for all models in inference order.
+
+    Used by: ``project-cli pred all --config configs/``
+
+    Args:
+        config_path: Path to pipeline config YAML directory.
+        data_path: Directory containing input images.
+        output_dir: Directory for prediction output files.
+        verbose: Enable verbose output.
+    """
+    from src.utils.config import PipelineConfig
+    config = PipelineConfig(config_path)
+
+    from src.pipeline.predict_pipeline import PredictPipeline
+    pipeline = PredictPipeline(config)
+    summary = pipeline.run(data_path=data_path, output_dir=output_dir)
+
+    logger.info("All models prediction complete.")
+
+
+def dispatch_prediction_single(
+    model_name: str,
+    config_path="configs/",
+    data_path="dataset/data",
+    output_dir="output",
+    verbose=False,
+):
+    """Run prediction for a specific model.
+
+    Used by: ``project-cli pred model seg --config configs/``
+
+    Args:
+        model_name: Name of the model to predict with.
+        config_path: Path to pipeline config YAML directory.
+        data_path: Directory containing input images.
+        output_dir: Directory for prediction output files.
+        verbose: Enable verbose output.
+    """
+    from src.utils.config import PipelineConfig
+    config = PipelineConfig(config_path)
+
+    from src.pipeline.predict_pipeline import PredictPipeline
+    pipeline = PredictPipeline(config)
+    result = pipeline.predict_single_model(
+        model_name=model_name,
+        data_path=data_path,
+        output_dir=output_dir,
+    )
+
+    logger.info("Prediction complete for model '%s'.", model_name)

@@ -264,6 +264,7 @@ class Config:
         self.experiment = ExperimentConfig()
         self.monitoring = MonitoringConfig()
         self.train_split = TrainSplitConfig()
+        self.seeding = SeedingConfig()
 
         if config_path:
             self.load_from_yaml(config_path)
@@ -312,10 +313,14 @@ class Config:
             "experiment": self.experiment,
             "monitoring": self.monitoring,
             "train_split": self.train_split,
+            "seeding": self.seeding,
         }
         for key, target in section_map.items():
             if key in raw:
-                self._update_dataclass(target, raw[key])
+                if is_dataclass(target):
+                    self._update_dataclass(target, raw[key])
+                elif isinstance(target, dict):
+                    target.update(raw[key])
 
     # -- Override support ----------------------------------------------------
 
@@ -367,6 +372,12 @@ class Config:
             if not k.startswith("_")
         }
         sections["DATA CONFIG"] = data_attrs
+
+        # Seeding
+        if hasattr(self, 'seeding'):
+            seeding = self.seeding if isinstance(self.seeding, dict) else vars(self.seeding)
+            sections["SEEDING"] = {k: v for k, v in (seeding if isinstance(seeding, dict) else vars(self.seeding)).items()
+                                   if not k.startswith("_")}
 
         # Experiment
         exp_attrs = {
@@ -460,6 +471,185 @@ class Config:
             f"  Learning Rate: {self.training.learning_rate}\n"
             f"  Device: {self.training.device}"
         )
+
+
+# ---------------------------------------------------------------------------
+# Seeding Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SeedingConfig:
+    """Three-level seed configuration for reproducibility.
+
+    Levels:
+      1. random_seed  - Global: numpy, random, torch, cuda. Set once at program start.
+      2. split_seed   - Data split: independent from global.
+      3. init_seed    - Per-model: torch weight init.
+    """
+
+    random_seed: int = 42
+    split_seed: int = 2024
+    init_seed: Any = field(default_factory=dict)  # dict{str: int} for multi-model, or int for single
+
+
+# ---------------------------------------------------------------------------
+# Inference Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass
+class InferenceConfig:
+    """Per-model inference input processing configuration."""
+
+    input_format: str = "png"
+    preprocessing: str = "normalize_resize"
+    target_size: list = field(default_factory=lambda: [224, 224])
+    normalization: str = "imagenet"
+    batch_size: int = 1
+    device: str = "auto"
+    output_activation: str = "sigmoid"
+
+
+# ---------------------------------------------------------------------------
+# Multi-Model Pipeline Configuration
+# ---------------------------------------------------------------------------
+
+class PipelineConfig:
+    """Unified config for multi-model projects.
+
+    Loads the single-file pipeline_config.yaml and provides per-model
+    Config access via get_model_config(name).
+
+    Usage:
+        pconfig = PipelineConfig("configs/pipeline_config.yaml")
+        model_config = pconfig.get_model_config("seg")  # Returns Config instance
+        order = pconfig.get_training_order()             # ["seg", "cls_a", "cls_b"]
+        flow = pconfig.get_inference_order()             # [{model, input, condition, output}]
+    """
+
+    def __init__(self, config_path: str):
+        self._raw = {}
+        self.pipeline = {}       # models list + inference_flow
+        self.models = {}         # {name: {model, training, data, inference}}
+        self.seeding = {}
+        self.experiment = ExperimentConfig()
+        self.monitoring = MonitoringConfig()
+        self.train_split = TrainSplitConfig()
+
+        self._load(config_path)
+
+    def _load(self, config_path: str):
+        """Load from pipeline_config.yaml."""
+        if os.path.isdir(config_path):
+            # Look for pipeline_config.yaml inside directory
+            candidate = os.path.join(config_path, "pipeline_config.yaml")
+            if os.path.exists(candidate):
+                config_path = candidate
+            else:
+                raise FileNotFoundError(
+                    f"No pipeline_config.yaml found in {config_path}"
+                )
+
+        with open(config_path, "r", encoding="utf-8") as f:
+            self._raw = yaml.safe_load(f) or {}
+
+        # Pipeline topology
+        self.pipeline = self._raw.get("pipeline", {})
+
+        # Per-model configs
+        self.models = self._raw.get("models", {})
+
+        # Seeding
+        self.seeding = self._raw.get("seeding", {})
+
+        # Shared sections
+        if "experiment" in self._raw:
+            self._update_dataclass(self.experiment, self._raw["experiment"])
+        if "monitoring" in self._raw:
+            self._update_dataclass(self.monitoring, self._raw["monitoring"])
+        if "train_split" in self._raw:
+            self._update_dataclass(self.train_split, self._raw["train_split"])
+
+    def get_model_config(self, name: str) -> Config:
+        """Get single-model Config (v0.1.0 compatible interface).
+
+        Constructs a Config instance from the per-model section in
+        pipeline_config.yaml, plus shared sections.
+
+        Args:
+            name: Model name (e.g., "seg", "cls_a").
+
+        Returns:
+            Config instance for the specified model.
+        """
+        if name not in self.models:
+            raise KeyError(f"Model '{name}' not found in config. Available: {list(self.models.keys())}")
+
+        model_section = self.models[name]
+        config = Config()
+        config.seeding = self.seeding
+
+        # Fill model config
+        if "model" in model_section:
+            self._update_dataclass(config.model, model_section["model"])
+
+        # Fill training config
+        if "training" in model_section:
+            self._update_dataclass(config.training, model_section["training"])
+
+        # Fill data config
+        if "data" in model_section:
+            self._update_dataclass(config.data, model_section["data"])
+
+        # Fill shared sections
+        config.experiment = self.experiment
+        config.monitoring = self.monitoring
+        config.train_split = self.train_split
+
+        config.training.refresh_runtime_defaults()
+        config.data.refresh_runtime_defaults()
+
+        return config
+
+    def get_training_order(self) -> List[str]:
+        """Return training order based on dependencies (topological sort).
+
+        Returns:
+            List of model names in execution order.
+        """
+        from src.pipeline.dependency_graph import DependencyGraph
+        model_defs = self.pipeline.get("models", [])
+        graph = DependencyGraph(model_defs)
+        return graph.topological_sort()
+
+    def get_inference_order(self) -> List[dict]:
+        """Return inference flow definition.
+
+        Returns:
+            List of dicts with keys: model, input, condition, output.
+        """
+        return self.pipeline.get("inference_flow", [])
+
+    def get_model_names(self) -> List[str]:
+        """Return list of all model names."""
+        return list(self.models.keys())
+
+    def config_snapshot(self) -> dict:
+        """Return full raw config as serializable dict."""
+        return dict(self._raw)
+
+    @staticmethod
+    def _update_dataclass(instance, data: Dict[str, Any]):
+        """Recursively update dataclass fields from a dict."""
+        if data is None:
+            return
+        for key, value in data.items():
+            if not hasattr(instance, key):
+                continue
+            current = getattr(instance, key)
+            if isinstance(value, dict) and is_dataclass(current):
+                PipelineConfig._update_dataclass(current, value)
+            else:
+                setattr(instance, key, value)
 
 
 # ---------------------------------------------------------------------------

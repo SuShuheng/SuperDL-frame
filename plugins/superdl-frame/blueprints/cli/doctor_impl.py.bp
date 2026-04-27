@@ -1,0 +1,210 @@
+"""
+Doctor Implementation Blueprint
+================================
+Environment check command implementation.
+Validates Python, PyTorch, CUDA, dependencies, and project status.
+Detection items are configured in pipeline_config.yaml doctor section.
+"""
+import logging
+import os
+import sys
+from typing import List, Dict
+
+logger = logging.getLogger(__name__)
+
+
+def run_doctor(config_path: str = None):
+    """Run environment checks and display results.
+
+    Args:
+        config_path: Optional path to config directory or file.
+                     Reads doctor.enabled_checks from config if available.
+    """
+    checks = []
+
+    # Load config to get enabled checks
+    enabled_checks = None
+    if config_path:
+        try:
+            from src.utils.config import load_config
+            config = load_config(config_path)
+            doctor_cfg = getattr(config, 'doctor', None)
+            if isinstance(doctor_cfg, dict):
+                enabled_checks = doctor_cfg.get("enabled_checks")
+            elif hasattr(doctor_cfg, 'enabled_checks'):
+                enabled_checks = doctor_cfg.enabled_checks
+        except Exception:
+            pass
+
+    # If no config, run all default checks
+    if enabled_checks is None:
+        enabled_checks = {
+            "python_version": True,
+            "pytorch_version": True,
+            "cuda_info": True,
+            "disk_space": True,
+            "packages": ["numpy", "pandas", "scikit-learn", "tqdm", "pyyaml", "typer", "rich"],
+            "project_status": True,
+        }
+
+    # Run checks
+    if _check_enabled(enabled_checks, "python_version"):
+        checks.extend(_check_python_version())
+
+    if _check_enabled(enabled_checks, "pytorch_version"):
+        checks.extend(_check_pytorch_version())
+
+    if _check_enabled(enabled_checks, "cuda_info"):
+        checks.extend(_check_cuda())
+
+    if _check_enabled(enabled_checks, "disk_space"):
+        checks.extend(_check_disk_space())
+
+    if _check_enabled(enabled_checks, "packages"):
+        pkg_list = enabled_checks.get("packages", []) if isinstance(enabled_checks, dict) else []
+        if isinstance(pkg_list, list):
+            checks.extend(_check_packages(pkg_list))
+
+    if _check_enabled(enabled_checks, "project_status"):
+        checks.extend(_check_project_status(config_path))
+
+    # Display results
+    _display_results(checks)
+
+    # Return exit code
+    failures = [c for c in checks if c["status"] == "fail"]
+    return len(failures)
+
+
+def _check_enabled(enabled_checks, key: str) -> bool:
+    """Check if a specific check is enabled."""
+    if isinstance(enabled_checks, dict):
+        return enabled_checks.get(key, False)
+    return False
+
+
+# -- Individual check functions -------------------------------------------
+
+def _check_python_version() -> List[Dict]:
+    """Check Python version >= 3.9."""
+    version = sys.version_info
+    version_str = f"{version.major}.{version.minor}.{version.micro}"
+    if version >= (3, 9):
+        return [{"status": "pass", "name": "Python", "detail": version_str}]
+    return [{"status": "fail", "name": "Python", "detail": f"{version_str} (>=3.9 required)"}]
+
+
+def _check_pytorch_version() -> List[Dict]:
+    """Check PyTorch version >= 2.0."""
+    try:
+        import torch
+        version = torch.__version__
+        major, minor = int(version.split(".")[0]), int(version.split(".")[1])
+        if major >= 2:
+            return [{"status": "pass", "name": "PyTorch", "detail": version}]
+        return [{"status": "warn", "name": "PyTorch", "detail": f"{version} (>=2.0 recommended)"}]
+    except ImportError:
+        return [{"status": "fail", "name": "PyTorch", "detail": "not installed"}]
+
+
+def _check_cuda() -> List[Dict]:
+    """Check CUDA availability and GPU info."""
+    try:
+        import torch
+        if torch.cuda.is_available():
+            device_name = torch.cuda.get_device_name(0)
+            cuda_version = torch.version.cuda or "unknown"
+            vram = torch.cuda.get_device_properties(0).total_mem / (1024 ** 3)
+            return [{
+                "status": "pass",
+                "name": "CUDA",
+                "detail": f"{cuda_version} ({device_name}, {vram:.1f} GB)",
+            }]
+        return [{"status": "warn", "name": "CUDA", "detail": "not available (CPU mode)"}]
+    except ImportError:
+        return [{"status": "fail", "name": "CUDA", "detail": "PyTorch not installed"}]
+
+
+def _check_disk_space() -> List[Dict]:
+    """Check available disk space."""
+    try:
+        usage = os.statvfs(".")
+        available_gb = (usage.f_bavail * usage.f_frsize) / (1024 ** 3)
+        if available_gb > 10:
+            return [{"status": "pass", "name": "Disk Space", "detail": f"{available_gb:.1f} GB available"}]
+        return [{"status": "warn", "name": "Disk Space", "detail": f"{available_gb:.1f} GB available (low)"}]
+    except Exception:
+        return [{"status": "warn", "name": "Disk Space", "detail": "unable to check"}]
+
+
+def _check_packages(packages: list) -> List[Dict]:
+    """Check that required packages are installed."""
+    results = []
+    import_map = {
+        "scikit-learn": "sklearn",
+        "pyyaml": "yaml",
+    }
+    for pkg in packages:
+        import_name = import_map.get(pkg, pkg.replace("-", "_"))
+        try:
+            mod = __import__(import_name)
+            version = getattr(mod, "__version__", "installed")
+            results.append({"status": "pass", "name": pkg, "detail": version})
+        except ImportError:
+            results.append({"status": "warn", "name": pkg, "detail": "not installed"})
+    return results
+
+
+def _check_project_status(config_path: str = None) -> List[Dict]:
+    """Check project file and directory existence."""
+    results = []
+
+    # Check config file
+    config_found = False
+    if config_path:
+        if os.path.isfile(config_path):
+            config_found = True
+        elif os.path.isdir(config_path):
+            for name in ("pipeline_config.yaml", "model_config.yaml"):
+                if os.path.isfile(os.path.join(config_path, name)):
+                    config_found = True
+                    break
+
+    if config_found:
+        results.append({"status": "pass", "name": "Config file", "detail": "found"})
+    else:
+        results.append({"status": "warn", "name": "Config file", "detail": "not found"})
+
+    # Check data directory
+    if os.path.isdir("dataset"):
+        results.append({"status": "pass", "name": "Data directory", "detail": "found"})
+    else:
+        results.append({"status": "warn", "name": "Data directory", "detail": "not found"})
+
+    # Check checkpoints
+    if os.path.isdir("experiments"):
+        ckpts = []
+        for root, dirs, files in os.walk("experiments"):
+            ckpts.extend(f for f in files if f.endswith(".pth"))
+        if ckpts:
+            results.append({"status": "pass", "name": "Checkpoints", "detail": f"{len(ckpts)} found"})
+        else:
+            results.append({"status": "pass", "name": "Checkpoints", "detail": "none yet"})
+    else:
+        results.append({"status": "pass", "name": "Checkpoints", "detail": "no experiments dir"})
+
+    return results
+
+
+# -- Display --------------------------------------------------------------
+
+def _display_results(checks: List[Dict]):
+    """Display check results using Rich or plain text."""
+    try:
+        from src.utils.rich_display import print_doctor_result
+        print_doctor_result(checks)
+    except ImportError:
+        # Fallback to plain text
+        for check in checks:
+            icon = {"pass": "PASS", "warn": "WARN", "fail": "FAIL"}[check["status"]]
+            print(f"  [{icon}] {check['name']:<20s} {check.get('detail', '')}")

@@ -98,6 +98,10 @@ In v0.2.0 multi-model projects, REPEAT_SLOT is used to generate per-model config
 The `model_config_source` list is built during Phase 1 (Model Declaration & Analysis).
 For each model in the source list, the entire block is expanded with that model's slot data.
 
+**Two REPEAT_SLOT conventions:**
+- **Python blueprint files** (`.py.bp`): Use `{item.attr}` syntax for per-item field access (e.g., `self.{item.name} = nn.{item.type}({item.params})`).
+- **YAML config templates** (`.yaml.bp`): Use `<<SLOT:name>>` markers inside REPEAT_SLOT blocks. Each expansion resolves slot values from the corresponding model's slot data. This means `<<SLOT:model_name>>` resolves to `seg` in the first expansion, `cls_a` in the second, etc.
+
 ## Processing Rules
 
 1. **Read Phase:** Claude reads all `.bp` files in the relevant blueprint directories based on the active module set.

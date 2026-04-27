@@ -1,7 +1,13 @@
 """
 Logger Blueprint
 ================
-File handler (timestamped) + Rich console handler.
+Dual-channel logger: file always records full ASCII box content,
+terminal controlled by --verbose flag.
+
+Classes:
+  Logger      - Basic dual-output logger (file + console).
+  ProjectLogger - Enhanced logger with ASCII box formatting for log files
+                  and Rich panel display for terminal.
 """
 import logging
 import os
@@ -78,14 +84,189 @@ class Logger:
             else:
                 self.info(f"{prefix}{key}: {value}")
 
-    # <<OPTIONAL_SLOT:logger_box_config>>
-    # Rich box-formatted config display.
-    # Example:
-    #   from rich.console import Console
-    #   from rich.panel import Panel
-    #   def log_config_box(self, config_sections: dict):
-    #       console = Console()
-    #       for title, data in config_sections.items():
-    #           text = "\n".join(f"  {k}: {v}" for k, v in data.items())
-    #           console.print(Panel(text, title=title, expand=False))
-    # <</OPTIONAL_SLOT:logger_box_config>>
+
+class ProjectLogger:
+    """Enhanced dual-channel logger with ASCII box formatting.
+
+    File channel: always writes full structured content (ASCII boxes, metrics).
+    Terminal channel: shows Rich panels when verbose=True, minimal output otherwise.
+
+    Args:
+        name: Logger name.
+        log_dir: Directory for timestamped log files.
+        verbose: Whether to show Rich terminal output.
+        level: Logging level.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        log_dir: Optional[str] = None,
+        verbose: bool = False,
+        level: int = logging.INFO,
+    ):
+        self.verbose = verbose
+        self.logger = logging.getLogger(name)
+        self.logger.setLevel(level)
+        self.logger.handlers.clear()
+        self._file_handler = None
+
+        # File handler - always full content
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            self._file_handler = logging.FileHandler(
+                os.path.join(log_dir, f"{timestamp}.log"),
+                encoding="utf-8",
+            )
+            self._file_handler.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+            )
+            self.logger.addHandler(self._file_handler)
+
+        # Console handler - Rich if verbose, minimal otherwise
+        try:
+            from rich.logging import RichHandler
+            ch = RichHandler(
+                rich_tracebacks=True,
+                show_time=True,
+                show_level=verbose,
+            )
+            ch.setLevel(level)
+        except ImportError:
+            ch = logging.StreamHandler()
+            ch.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+        self.logger.addHandler(ch)
+
+    # -- Passthrough methods -------------------------------------------
+
+    def info(self, msg: str):
+        self.logger.info(msg)
+
+    def debug(self, msg: str):
+        self.logger.debug(msg)
+
+    def warning(self, msg: str):
+        self.logger.warning(msg)
+
+    def error(self, msg: str):
+        self.logger.error(msg)
+
+    def flush(self):
+        for handler in self.logger.handlers:
+            handler.flush()
+
+    def log_metrics(self, metrics: Dict[str, float], prefix: str = ""):
+        """Log a dict of metrics as key=value lines."""
+        for key, value in metrics.items():
+            if isinstance(value, float):
+                self.info(f"{prefix}{key}: {value:.6f}")
+            else:
+                self.info(f"{prefix}{key}: {value}")
+
+    # -- ASCII box methods (dual-channel) ------------------------------
+
+    def log_section_box(self, title: str, entries: dict):
+        """Log a section box to file. Show Rich panel on terminal if verbose.
+
+        Args:
+            title: Section title (e.g., "MODEL CONFIG").
+            entries: {key: value} dict of entries.
+        """
+        from src.utils.log_formatter import section_box
+
+        # File: always write ASCII box
+        for line in section_box(title, entries):
+            self.info(line)
+
+        # Terminal: Rich panel if verbose
+        if self.verbose:
+            try:
+                from rich.console import Console
+                from rich.panel import Panel
+                console = Console()
+                text = "\n".join(f"  {k}: {v}" for k, v in entries.items())
+                console.print(Panel(text, title=title, expand=False))
+            except ImportError:
+                pass
+
+    def log_model_summary(self, model_name: str, model_info: dict):
+        """Log model summary box.
+
+        Args:
+            model_name: Name of the model.
+            model_info: Dict with model details (class, params, device, etc.).
+        """
+        entries = {"model_name": model_name}
+        entries.update(model_info)
+        self.log_section_box(f"MODEL SUMMARY: {model_name}", entries)
+
+    def log_epoch_metrics(
+        self,
+        epoch: int,
+        total_epochs: int,
+        train_metrics: dict,
+        val_metrics: dict,
+    ):
+        """Log epoch metrics to file (ASCII box) and terminal.
+
+        Args:
+            epoch: Current epoch number (0-based).
+            total_epochs: Total number of epochs.
+            train_metrics: Training metrics dict.
+            val_metrics: Validation metrics dict.
+        """
+        from src.utils.log_formatter import (
+            format_epoch_header,
+            format_epoch_separator,
+            format_metrics_line,
+        )
+
+        # File: structured epoch block
+        self.info(format_epoch_separator())
+        self.info(format_epoch_header(epoch + 1, total_epochs))
+        self.info(format_metrics_line("train:", train_metrics))
+        self.info(format_metrics_line("val:  ", val_metrics))
+        self.info(format_epoch_separator())
+
+        # Terminal: Rich table if verbose
+        if self.verbose:
+            try:
+                from rich.console import Console
+                from rich.table import Table
+                console = Console()
+                table = Table(title=f"Epoch {epoch + 1}/{total_epochs}")
+                table.add_column("Phase", style="cyan")
+                table.add_column("Metrics", style="green")
+                train_str = " | ".join(
+                    f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}"
+                    for k, v in train_metrics.items()
+                )
+                val_str = " | ".join(
+                    f"{k}={v:.4f}" if isinstance(v, float) else f"{k}={v}"
+                    for k, v in val_metrics.items()
+                )
+                table.add_row("train", train_str)
+                table.add_row("val", val_str)
+                console.print(table)
+            except ImportError:
+                pass
+
+    def log_training_complete(self, summary: dict):
+        """Log training completion summary.
+
+        Args:
+            summary: Training summary dict with total_epochs, best_metric, etc.
+        """
+        from src.utils.log_formatter import section_box, format_duration
+
+        entries = {
+            "total_epochs": summary.get("total_epochs", 0),
+            "best_metric": f"{summary.get('best_metric', 0):.6f}"
+            if isinstance(summary.get("best_metric"), float)
+            else str(summary.get("best_metric", "N/A")),
+        }
+        if "duration_seconds" in summary:
+            entries["duration"] = format_duration(summary["duration_seconds"])
+
+        self.log_section_box("TRAINING COMPLETE", entries)
