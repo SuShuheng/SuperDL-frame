@@ -45,6 +45,7 @@ def run_doctor(config_path: str = None):
             "disk_space": True,
             "packages": ["numpy", "pandas", "scikit-learn", "tqdm", "pyyaml", "typer", "rich"],
             "project_status": True,
+            "platform_info": True,
         }
 
     # Run checks
@@ -68,6 +69,9 @@ def run_doctor(config_path: str = None):
     if _check_enabled(enabled_checks, "project_status"):
         checks.extend(_check_project_status(config_path))
 
+    if _check_enabled(enabled_checks, "platform_info"):
+        checks.extend(_check_platform())
+
     # Display results
     _display_results(checks)
 
@@ -81,6 +85,12 @@ def _check_enabled(enabled_checks, key: str) -> bool:
     if isinstance(enabled_checks, dict):
         return enabled_checks.get(key, False)
     return False
+
+
+def _check_platform() -> List[Dict]:
+    """Check platform information."""
+    import platform
+    return [{"status": "info", "name": "Platform", "detail": f"{platform.system()} {platform.release()}"}]
 
 
 # -- Individual check functions -------------------------------------------
@@ -199,12 +209,39 @@ def _check_project_status(config_path: str = None) -> List[Dict]:
 # -- Display --------------------------------------------------------------
 
 def _display_results(checks: List[Dict]):
-    """Display check results using Rich or plain text."""
+    """Display check results using Rich per-line output."""
     try:
-        from src.utils.rich_display import print_doctor_result
-        print_doctor_result(checks)
+        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import console, print_cli_header, print_cli_success, print_cli_warning, print_cli_error
     except ImportError:
-        # Fallback to plain text
-        for check in checks:
-            icon = {"pass": "PASS", "warn": "WARN", "fail": "FAIL"}[check["status"]]
-            print(f"  [{icon}] {check['name']:<20s} {check.get('detail', '')}")
+        from src.cli.utils import console, print_cli_header, print_cli_success, print_cli_warning, print_cli_error
+
+    print_cli_header("环境检查")
+
+    checks_passed = 0
+    checks_warned = 0
+    checks_failed = 0
+
+    for check in checks:
+        status = check["status"]
+        if status == "pass":
+            console.print(f"  [green]通过[/green]  {check['name']:<20s} {check.get('detail', '')}")
+            checks_passed += 1
+        elif status == "warn":
+            console.print(f"  [yellow]警告[/yellow]  {check['name']:<20s} {check.get('detail', '')}")
+            checks_warned += 1
+        elif status == "fail":
+            console.print(f"  [red]失败[/red]  {check['name']:<20s} {check.get('detail', '')}")
+            checks_failed += 1
+        else:
+            console.print(f"  {check['name']:<20s} {check.get('detail', '')}")
+            checks_passed += 1
+
+    checks_total = checks_passed + checks_warned + checks_failed
+    console.print()
+    if checks_failed == 0 and checks_warned == 0:
+        print_cli_success(f"全部 {checks_total} 项检查通过")
+    elif checks_failed == 0:
+        print_cli_warning(f"{checks_passed}/{checks_total} 项检查通过 -- 请关注上述警告")
+    else:
+        print_cli_error(f"{checks_passed}/{checks_total} 项检查通过 -- 请修复上述失败项")
+    console.print()
