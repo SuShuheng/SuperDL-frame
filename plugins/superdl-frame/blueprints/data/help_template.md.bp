@@ -1,0 +1,53 @@
+# <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 使用帮助
+
+## CLI 命令
+
+<<SLOT:cli_usage_guide>>
+```bash
+# 训练
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> train --config configs/
+
+# 预测
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> pred run --config configs/
+
+# 环境检查
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> doctor
+
+# 版本信息
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> version
+
+# 更新
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> update
+
+# 工具
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> tool --help
+
+# 帮助文档导出
+<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> helpme
+```
+<</SLOT:cli_usage_guide>>
+
+## 训练
+
+<<SLOT:training_guide>>
+运行 `<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> train --config configs/` 开始训练。
+使用 `--verbose` 查看详细输出。
+<</SLOT:training_guide>>
+
+## 预测
+
+<<SLOT:prediction_guide>>
+运行 `<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> pred run --config configs/` 进行预测。
+<</SLOT:prediction_guide>>
+
+## 环境检查
+
+<<SLOT:doctor_guide>>
+运行 `<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> doctor` 检查环境依赖。
+<</SLOT:doctor_guide>>
+
+## 版本更新历史
+
+<<SLOT:version_history_placeholder>>
+（更新历史将在首次运行 helpme 时自动生成）
+<</SLOT:version_history_placeholder>>

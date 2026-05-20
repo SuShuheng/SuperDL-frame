@@ -1,0 +1,2 @@
+version,date,type,title,description,migration_steps
+<<SLOT:initial_version>>0.1.0<</SLOT:initial_version>>,<<SLOT:initial_date>>2026-01-01<</SLOT:initial_date>>,feature,初始版本,项目初始化发布,
