@@ -1,0 +1,65 @@
+"""``<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> helpme`` -- export HELP.md."""
+from __future__ import annotations
+
+from importlib import resources
+from pathlib import Path
+
+import typer
+
+from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import console, print_cli_header, print_cli_success, print_cli_error
+
+app = typer.Typer(help="导出 HELP.md 帮助文档")
+
+# ---------------------------------------------------------------------------
+# HELP.md source: bundled inside the package
+# ---------------------------------------------------------------------------
+
+try:
+    _help_ref = resources.files("<<SLOT:package_name>>src<<SLOT:package_name>>").joinpath("HELP.md")
+except AttributeError:
+    _help_ref = None
+
+
+@app.callback(invoke_without_command=True)
+def helpme(
+    path: str = typer.Option("./docs/", "--path", help="HELP.md 导出目录"),
+) -> None:
+    """导出 HELP.md 帮助文档到指定目录。"""
+    print_cli_header("导出 HELP.md")
+
+    if _help_ref is None or not _help_ref.is_file():
+        print_cli_error("HELP.md 源文件不存在（包内未找到）")
+        raise typer.Exit(code=1)
+
+    content = _help_ref.read_text(encoding="utf-8")
+
+    # Append version history from update_log.csv if available
+    try:
+        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.update_log import load_update_log, render_version_history
+        rows = load_update_log()
+        history = render_version_history(rows)
+        if history:
+            # Replace the placeholder section
+            placeholder_start = content.find("<<SLOT:version_history_placeholder>>")
+            if placeholder_start != -1:
+                placeholder_end = content.find("<</SLOT:version_history_placeholder>>")
+                if placeholder_end != -1:
+                    placeholder_end += len("<</SLOT:version_history_placeholder>>")
+                    content = content[:placeholder_start] + history + content[placeholder_end:]
+            else:
+                # No placeholder found, append
+                content += "\n\n## 版本更新历史\n\n" + history
+    except Exception:
+        pass
+
+    target = Path(path)
+    target.mkdir(parents=True, exist_ok=True)
+    dest = target / "HELP.md"
+
+    if dest.exists():
+        console.print(f"  [yellow]跳过[/yellow] {dest}（文件已存在）")
+    else:
+        dest.write_text(content, encoding="utf-8")
+        print_cli_success(f"已创建 {dest}")
+
+    console.print()
