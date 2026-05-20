@@ -32,3 +32,35 @@ def ensure_experiment_dirs(config) -> str:
     for subdir in ["checkpoints", "logs", "results"]:
         os.makedirs(os.path.join(exp_dir, subdir), exist_ok=True)
     return exp_dir
+
+
+# ---------------------------------------------------------------------------
+# Rich CLI utilities
+# ---------------------------------------------------------------------------
+
+from rich.console import Console
+
+console = Console(stderr=True)
+
+
+def print_cli_header(title: str) -> None:
+    """Print a command header with a blue border."""
+    from rich.panel import Panel
+    console.print()
+    console.print(Panel(title, border_style="blue", expand=False))
+    console.print()
+
+
+def print_cli_success(message: str) -> None:
+    """Print a success message with a green checkmark."""
+    console.print(f"[bold green]✔[/]  {message}")
+
+
+def print_cli_error(message: str) -> None:
+    """Print an error message with a red X."""
+    console.print(f"[bold red]✘[/]  {message}")
+
+
+def print_cli_warning(message: str) -> None:
+    """Print a warning message with a yellow exclamation."""
+    console.print(f"[bold yellow]![/]  {message}")
