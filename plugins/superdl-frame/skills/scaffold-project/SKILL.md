@@ -62,6 +62,14 @@ src/cli/predict_cmd.py
 src/cli/predict_impl.py
 src/cli/get_cmd.py
 src/cli/utils.py
+src/cli/version_check.py
+src/cli/update_log.py
+src/cli/update_cmd.py
+src/cli/tool_cmd.py
+src/cli/helpme_cmd.py
+src/tools/dataset_template.py
+src/data/update_log.csv
+src/HELP.md
 configs/ (YAML templates)
 .claude/ (agent definitions + skills)  # conditional
 tests/
@@ -353,8 +361,12 @@ User may request adjustments. The confirmed structure becomes the strict referen
 project-cli
   train                  # Train model
   pred                   # Run inference
-  version                # Show version
-  doctor                 # Environment check
+  version                # Show version + environment info
+  doctor                 # Environment health check
+  update                 # Check PyPI and upgrade
+  tool                   # Data tools
+    dataset-template     #   Export dataset directory template
+  helpme                 # Export HELP.md
 ```
 
 **Optional commands** (based on Phase 4 module selections):
