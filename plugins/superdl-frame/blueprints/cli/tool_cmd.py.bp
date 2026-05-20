@@ -1,0 +1,43 @@
+"""``<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> tool`` -- data and utility tools."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.panel import Panel
+
+tool_app = typer.Typer(help="数据工具和实用工具")
+console = Console(stderr=True)
+
+
+@tool_app.command("dataset-template")
+def dataset_template(
+    output: str = typer.Option("dataset_template", "--output", "-o", help="输出目录"),
+) -> None:
+    """导出通用数据集目录模板（CSV 索引格式）。"""
+    from <<SLOT:package_import>>src<<SLOT:package_import>>.tools.dataset_template import generate_dataset_template
+
+    result_path = generate_dataset_template(output)
+    console.print(Panel(
+        f"[green]Dataset template created:[/]\n"
+        f"  {result_path}/\n"
+        f"  ├── images/\n"
+        f"  ├── masks/\n"
+        f"  ├── dataset.csv\n"
+        f"  └── README.md",
+        title="Dataset Template",
+        border_style="blue",
+        expand=False,
+    ))
+
+
+# <<REPEAT_SLOT:tool_commands:tools>>
+# Additional tool subcommands defined here.
+# Example:
+#   @tool_app.command("my-tool")
+#   def my_tool(
+#       input: str = typer.Option(..., "--input", "-i", help="Input path"),
+#   ) -> None:
+#       ...
+# <</REPEAT_SLOT:tool_commands:tools>>
