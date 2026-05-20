@@ -10,10 +10,16 @@ app = typer.Typer(
 from .train_cmd import train_app
 from .predict_cmd import predict_app
 from .get_cmd import get_app
+from .update_cmd import app as update_app
+from .tool_cmd import tool_app
+from .helpme_cmd import app as helpme_app
 
 app.add_typer(train_app, name="train")
 app.add_typer(predict_app, name="pred")
 app.add_typer(get_app, name="get", hidden=True)
+app.add_typer(update_app, name="update")
+app.add_typer(tool_app, name="tool")
+app.add_typer(helpme_app, name="helpme")
 
 # <<CONDITIONAL_SLOT:cli_config_commands:cli_config>>
 # from .config_cmd import config_app
@@ -37,9 +43,20 @@ app.add_typer(get_app, name="get", hidden=True)
 
 @app.command()
 def version():
-    """Show version."""
-    from src import __version__
-    typer.echo(f"{__version__}")
+    """Show version and environment info."""
+    from <<SLOT:version_import>>src<<SLOT:version_import>> import __version__
+    typer.echo(f"<<SLOT:project_display_name>>Project<<SLOT:project_display_name>> v{__version__}")
+    typer.echo(f"CLI: <<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>>")
+    typer.echo(f"Package: <<SLOT:package_name>>src<<SLOT:package_name>>")
+
+    try:
+        import torch
+        typer.echo(f"PyTorch: {torch.__version__}")
+        typer.echo(f"CUDA available: {torch.cuda.is_available()}")
+        if torch.cuda.is_available():
+            typer.echo(f"CUDA device: {torch.cuda.get_device_name(0)}")
+    except ImportError:
+        typer.echo("PyTorch: not installed")
 
 @app.command()
 def doctor():
@@ -48,7 +65,26 @@ def doctor():
     run_doctor()
 
 def run():
-    app()
+    exit_code = 0
+    try:
+        app()
+    except SystemExit as e:
+        exit_code = e.code if isinstance(e.code, int) else (e.code or 0)
+    except KeyboardInterrupt:
+        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import console
+        console.print("\n[yellow]操作已取消[/yellow]")
+        exit_code = 130
+    # Post-command update notification (never breaks normal usage)
+    try:
+        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.update_cmd import _SKIP_VERSION_HINT
+        if not _SKIP_VERSION_HINT:
+            from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.version_check import notify_if_update_available
+            from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import console
+            notify_if_update_available(console)
+    except Exception:
+        pass
+    if exit_code:
+        raise SystemExit(exit_code)
 
 if __name__ == "__main__":
     run()
