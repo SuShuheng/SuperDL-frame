@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "superdl-frame",
-      "description": "Interactive ML project scaffolding. Supports single-model and multi-model projects with Rich terminal beautification, dependency-aware pipeline orchestration, and complete Python package generation.",
+      "description": "Interactive ML project scaffolding. Supports single-model and multi-model projects with Rich terminal beautification, dependency-aware pipeline orchestration, complete Python package generation, and 5 standard CLI commands.",
       "category": "development",
       "source": "./plugins/superdl-frame",
       "homepage": "https://github.com/SuShuheng/SuperDL-frame"
