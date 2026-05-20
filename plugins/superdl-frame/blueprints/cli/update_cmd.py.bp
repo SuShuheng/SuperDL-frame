@@ -1,0 +1,272 @@
+"""``<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> update`` -- check PyPI and upgrade.
+
+Flow:
+1. Query PyPI for latest version (3s timeout)
+2. If already latest -> green message + exit
+3. Synchronous pip install with 3-attempt fallback (all platforms)
+4. On Windows: if pip fails (file lock), fall back to detached .bat script
+5. On success -> generate UPDATE.md + Rich panels + log
+"""
+from __future__ import annotations
+
+import importlib
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import typer
+
+from <<SLOT:version_import>>src<<SLOT:version_import>> import __version__
+from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.update_log import (
+    filter_updates,
+    load_update_log,
+    render_rich_changelog,
+    render_rich_migration,
+    render_update_md,
+)
+from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.version_check import check_for_update, log_update
+
+logger = logging.getLogger(__name__)
+
+app = typer.Typer(help="更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 到最新版本")
+
+# Flag: suppress post-command version hint after update runs.
+_SKIP_VERSION_HINT = False
+
+
+def _run_pip_install(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
+    """Run pip install with the given arguments."""
+    return subprocess.run(
+        [sys.executable, "-m", "pip", "install"] + args,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _is_windows() -> bool:
+    """Return True if running on Windows."""
+    return sys.platform == "win32"
+
+
+def _generate_bat_script(latest: str, python_exe: str, log_dir: str) -> str:
+    """Generate a Windows .bat script that waits and runs pip install."""
+    return f"""@echo off
+timeout /t 3 /nobreak >nul
+
+if not exist "{log_dir}" mkdir "{log_dir}"
+
+echo [%date% %time%] ATTEMPTING ^| {latest} >> "{log_dir}\\update.log"
+
+"{python_exe}" -m pip install --no-cache-dir <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>=={latest}
+if %errorlevel% equ 0 (
+    echo [%date% %time%] SUCCESS ^| {latest} >> "{log_dir}\\update.log"
+    goto :self_delete
+)
+
+echo [%date% %time%] RETRY ^| fallback --upgrade >> "{log_dir}\\update.log"
+"{python_exe}" -m pip install --no-cache-dir --upgrade <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>
+if %errorlevel% equ 0 (
+    echo [%date% %time%] SUCCESS ^| {latest} >> "{log_dir}\\update.log"
+    goto :self_delete
+)
+
+echo [%date% %time%] RETRY ^| second --upgrade >> "{log_dir}\\update.log"
+"{python_exe}" -m pip install --no-cache-dir --upgrade <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>
+if %errorlevel% equ 0 (
+    echo [%date% %time%] SUCCESS ^| {latest} >> "{log_dir}\\update.log"
+    goto :self_delete
+)
+
+echo [%date% %time%] FAILED ^| {latest} >> "{log_dir}\\update.log"
+
+:self_delete
+del /f "%~f0"
+exit
+"""
+
+
+def _windows_detached_update(latest: str, console_obj) -> None:
+    """Generate a detached .bat script to update on Windows."""
+    from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_warning
+
+    python_exe = sys.executable
+    log_dir = str(Path.home() / ".<<SLOT:cache_dir_name>>project<<SLOT:cache_dir_name>>")
+
+    try:
+        script_content = _generate_bat_script(latest, python_exe, log_dir)
+    except Exception as exc:
+        print_cli_warning(f"无法生成更新脚本: {exc}")
+        console_obj.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
+        log_update("FAILED", f"bat generation error: {exc}")
+        raise typer.Exit(code=1)
+
+    bat_path = os.path.join(tempfile.gettempdir(), "_update.bat")
+    try:
+        with open(bat_path, "w", encoding="utf-8") as f:
+            f.write(script_content)
+    except Exception as exc:
+        print_cli_warning(f"无法写入更新脚本: {exc}")
+        console_obj.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
+        log_update("FAILED", f"bat write error: {exc}")
+        raise typer.Exit(code=1)
+
+    try:
+        CREATE_NEW_PROCESS_GROUP = 0x00000200
+        DETACHED_PROCESS = 0x00000008
+        subprocess.Popen(
+            ["cmd", "/c", bat_path],
+            creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            close_fds=True,
+        )
+    except Exception as exc:
+        print_cli_warning(f"无法启动更新进程: {exc}")
+        console_obj.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
+        log_update("FAILED", f"popen error: {exc}")
+        raise typer.Exit(code=1)
+
+    print_cli_warning(
+        "Windows 下无法直接替换正在运行的可执行文件。\n"
+        f"  将在后台启动更新脚本，请等待更新完成后重新运行。"
+    )
+    console_obj.print(
+        f"  更新完成后，日志将写入: {os.path.join(log_dir, 'update.log')}"
+    )
+    console_obj.print()
+    log_update("DETACHED", f"{__version__} -> {latest} (Windows bat)")
+    raise typer.Exit(code=0)
+
+
+@app.callback(invoke_without_command=True)
+def update() -> None:
+    """检查并更新到最新版本，显示更新日志。"""
+    global _SKIP_VERSION_HINT
+    _SKIP_VERSION_HINT = True
+
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.text import Text
+
+    console = Console(stderr=True)
+
+    # --- Step 1: Check PyPI ---
+    console.print()
+    latest, has_update = check_for_update()
+
+    if latest is None:
+        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_error
+        print_cli_error("无法连接 PyPI 检查更新。请检查网络连接。")
+        log_update("FAILED", f"{__version__} -> ? (PyPI unreachable)")
+        raise typer.Exit(code=1)
+
+    if not has_update:
+        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_success
+        print_cli_success(f"<<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 已是最新版本 V{__version__}")
+        console.print()
+        log_update("ALREADY_LATEST", f"{__version__}")
+        raise typer.Exit(code=0)
+
+    # --- Step 2: Pre-load CSV and compute version gap ---
+    try:
+        all_rows = load_update_log()
+    except Exception:
+        all_rows = []
+
+    filtered = filter_updates(all_rows, __version__, latest)
+    n_versions = len({r["version"] for r in filtered}) if filtered else 0
+
+    # --- Step 3: Show version info panel ---
+    info_text = Text.from_markup(
+        f"当前版本:  V{__version__}\n"
+        f"最新版本:  V{latest}\n"
+        f"版本差距:  {n_versions} 个版本\n\n"
+        f"即将更新: V{__version__} → V{latest}"
+    )
+    console.print(Panel(info_text, title="<<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 版本更新", border_style="blue", expand=False))
+
+    # --- Step 4: Synchronous pip install with 3-attempt fallback (all platforms) ---
+    console.print()
+    with console.status("[bold cyan]正在更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>>...[/bold cyan]"):
+        result = None
+        try:
+            result = _run_pip_install(
+                ["--no-cache-dir", f"<<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>=={latest}"],
+            )
+
+            if result.returncode != 0:
+                logger.info("Exact version install failed, falling back to --upgrade: %s", result.stderr.strip())
+                result = _run_pip_install(
+                    ["--no-cache-dir", "--upgrade", "<<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>"],
+                )
+
+                if result.returncode != 0:
+                    logger.info("First --upgrade failed, retrying: %s", result.stderr.strip())
+                    result = _run_pip_install(
+                        ["--no-cache-dir", "--upgrade", "<<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>"],
+                    )
+
+        except subprocess.TimeoutExpired:
+            from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_error
+            print_cli_error("更新超时（120s）。")
+            console.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
+            log_update("FAILED", f"timeout, {__version__} -> {latest}")
+            raise typer.Exit(code=1)
+
+    if result is not None and result.returncode != 0:
+        # --- Step 4b: Windows fallback to detached bat script ---
+        if _is_windows():
+            logger.info("Synchronous update failed on Windows, falling back to detached bat script")
+            _windows_detached_update(latest, console)
+            return
+        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_error
+        print_cli_error(f"更新失败: {result.stderr.strip()}")
+        console.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
+        log_update("FAILED", f"{__version__} -> {latest}, stderr: {result.stderr.strip()[:200]}")
+        raise typer.Exit(code=1)
+
+    # --- Step 5: Success panel ---
+    success_text = Text.from_markup(f"V{__version__} → V{latest}")
+    console.print(Panel(
+        success_text,
+        title="[bold green]✔ 更新成功[/bold green]",
+        border_style="green",
+        expand=False,
+    ))
+    log_update("SUCCESS", f"{__version__} -> {latest}")
+
+    # --- Step 6: Re-read CSV from newly installed package ---
+    try:
+        importlib.invalidate_caches()
+        all_rows = load_update_log()
+        filtered = filter_updates(all_rows, __version__, latest)
+    except Exception:
+        logger.info("Failed to read changelog CSV from newly installed package")
+
+    # --- Step 7: Generate UPDATE.md ---
+    update_md_path: str | None = None
+    try:
+        md_content = render_update_md(filtered, __version__, latest)
+        update_md_path = os.path.join(os.getcwd(), "UPDATE.md")
+        with open(update_md_path, "w", encoding="utf-8") as f:
+            f.write(md_content)
+    except Exception as exc:
+        logger.warning("Failed to generate UPDATE.md: %s", exc)
+
+    # --- Step 8: Show changelog + migration panels ---
+    if filtered:
+        console.print()
+        render_rich_changelog(filtered, console)
+
+        console.print()
+        render_rich_migration(filtered, console)
+
+    # --- Step 9: Show UPDATE.md path ---
+    if update_md_path:
+        abs_path = os.path.abspath(update_md_path)
+        console.print()
+        console.print(f"  [bold]更新日志已保存至:[/bold] {abs_path}")
+
+    console.print()
