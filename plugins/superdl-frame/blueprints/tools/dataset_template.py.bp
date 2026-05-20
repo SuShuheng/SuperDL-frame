@@ -1,0 +1,59 @@
+"""Dataset Template Generator.
+
+Creates a generic dataset directory template with CSV index format.
+"""
+from pathlib import Path
+
+
+def generate_dataset_template(output_dir: str | Path) -> Path:
+    """Create a generic dataset template directory.
+
+    Returns the path to the created directory.
+    """
+    output = Path(output_dir)
+    output.mkdir(parents=True, exist_ok=True)
+
+    # Create subdirectories
+    (output / "images").mkdir(exist_ok=True)
+    (output / "masks").mkdir(exist_ok=True)
+
+    # Create dataset.csv template
+    csv_content = (
+        "image_path,mask_path,label,note\n"
+        "images/sample_001.png,masks/sample_001.png,0,benign example\n"
+        "images/sample_002.png,masks/sample_002.png,1,malignant example\n"
+        "images/sample_003.png,,0,no mask example\n"
+    )
+    (output / "dataset.csv").write_text(csv_content, encoding="utf-8")
+
+    # Create README.md
+    readme_content = (
+        "# Dataset Template\n"
+        "\n"
+        "## Directory Structure\n"
+        "\n"
+        "```\n"
+        "├── images/          # PNG, JPG, TIF images\n"
+        "├── masks/           # Corresponding mask images (optional)\n"
+        "├── dataset.csv      # Index file\n"
+        "└── README.md        # This file\n"
+        "```\n"
+        "\n"
+        "## CSV Format (dataset.csv)\n"
+        "\n"
+        "| Column      | Required | Description |\n"
+        "|-------------|----------|-------------|\n"
+        "| image_path  | Yes      | Relative path to image file |\n"
+        "| mask_path   | No       | Relative path to mask file; leave empty if none |\n"
+        "| label       | No       | 0 = benign, 1 = malignant; leave empty if unknown |\n"
+        "| note        | No       | Free-text note |\n"
+        "\n"
+        "## Image Requirements\n"
+        "\n"
+        "- Supported formats: PNG, JPG, JPEG, TIF\n"
+        "- Masks should have the same dimensions as images\n"
+        "- Mask pixel values: 0 = background, 255 = foreground\n"
+    )
+    (output / "README.md").write_text(readme_content, encoding="utf-8")
+
+    return output
