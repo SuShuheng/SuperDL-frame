@@ -220,3 +220,30 @@ When optional modules are selected in multi-model projects, they generate per-mo
 | `memory_preload` | `data/memory_preloader.py.bp` | `memory_preloader_{name}.py` |
 | `augmentation` | `data/augmentation.py.bp` | `augmentation_{name}.py` |
 | `postprocessing` | `prediction/postprocessing.py.bp` | `postprocessing_{name}.py` |
+
+### v0.2.1 Standard CLI Commands (Core)
+
+The following CLI commands are now standard core modules, included in every generated project:
+
+| Command | Status | Description |
+|---------|--------|-------------|
+| `update` | New core | PyPI version check, pip install with 3-attempt fallback, changelog/migration display, UPDATE.md generation. Requires `packaging` pip package. |
+| `doctor` | Enhanced core | Environment check with platform info, summary statistics, per-line Rich output. |
+| `version` | Enhanced core | Version, project name, CLI name, PyTorch/CUDA info via typer.echo(). |
+| `tool` | New core | Tool framework with `dataset-template` subcommand + REPEAT_SLOT for custom tools. |
+| `helpme` | New core | Export HELP.md with version update history from update_log.csv. |
+
+**New blueprint files:**
+- `cli/update_cmd.py.bp`, `cli/version_check.py.bp`, `cli/update_log.py.bp`
+- `cli/tool_cmd.py.bp`, `cli/helpme_cmd.py.bp`
+- `tools/dataset_template.py.bp`
+- `data/update_log.csv.bp`, `data/help_template.md.bp`
+
+**Modified blueprint files:**
+- `cli/main.py.bp` (register new commands, enhance version, rewrite run())
+- `cli/utils.py.bp` (add Rich utility re-exports)
+- `cli/doctor_impl.py.bp` (enhance output)
+
+**Required pip package:** `packaging` (for PEP 440 version comparison in update command)
+
+**Post-command auto-notification:** `main.py` run() function checks for updates after every CLI invocation, with 10-minute cache and `_SKIP_VERSION_HINT` flag to suppress after `update` command.
