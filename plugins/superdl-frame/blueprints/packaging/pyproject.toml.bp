@@ -22,5 +22,10 @@ dependencies = [
 [project.scripts]
 "<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>>" = "src.cli.main:run"
 
+[project.urls]
+Homepage = "https://github.com/<<SLOT:github_org_name>>MyProject-Lab<<SLOT:github_org_name>>/<<SLOT:pypi_package_name>>MyProject<<SLOT:pypi_package_name>>"
+Repository = "https://github.com/<<SLOT:github_org_name>>MyProject-Lab<<SLOT:github_org_name>>/<<SLOT:pypi_package_name>>MyProject<<SLOT:pypi_package_name>>"
+Issues = "https://github.com/<<SLOT:github_org_name>>MyProject-Lab<<SLOT:github_org_name>>/<<SLOT:pypi_package_name>>MyProject<<SLOT:pypi_package_name>>/issues"
+
 [tool.setuptools.packages.find]
 include = ["src*"]
