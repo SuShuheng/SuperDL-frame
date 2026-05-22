@@ -74,6 +74,7 @@ configs/ (YAML templates)
 .claude/ (agent definitions + skills)  # conditional
 tests/
 pyproject.toml
+.github/workflows/publish-dist.yml
 README.md
 ```
 
@@ -226,6 +227,28 @@ model = create_model(config=config)
 | `project_author` | Author name |
 | `project_license` | License type |
 | `project_version` | Version string (default: 0.1.0) |
+
+**Auto-derived variables** (computed from project package name):
+
+| Slot | Derivation Rule | Example |
+|------|----------------|---------|
+| `pypi_package_name` | Package name as-is | `MyProject` |
+| `github_org_name` | `{project_package_name}-Lab` | `MyProject-Lab` |
+| `default_dist_repo` | `{github_org_name}/release` | `MyProject-Lab/release` |
+
+**Confirmation step:**
+
+```
+Based on your project name "{project_package_name}", the following will be auto-configured:
+  GitHub Organization:   {project_package_name}-Lab
+  Source Repository:     {project_package_name}-Lab/{project_package_name} (private)
+  Distribution Repo:     {project_package_name}-Lab/release (for whl releases)
+
+GitHub integration during code generation:
+  [a] Auto-detect gh CLI token — create & push repos
+  [b] Manual PAT input — create & push repos
+  [c] Skip — I'll configure manually later
+```
 
 ### Phase 4: Module Selection
 
@@ -587,6 +610,18 @@ Show the generated `pyproject.toml` dependency section (or `environment.yaml` fo
 3. `pytest tests/ -v`
 4. CLI smoke test: `project-cli version`
 5. CLI doctor test: `project-cli doctor`
+
+### Phase 10b: GitHub Repository Setup
+
+After local verification passes, offer GitHub repository initialization:
+
+1. **Token detection**: Try `gh auth token` first; if unavailable, prompt for PAT input
+2. **Create organization**: The organization `{github_org_name}` is expected to pre-exist (user creates manually on GitHub)
+3. **Create source repo**: `gh repo create {github_org_name}/{pypi_package_name} --private --push`
+4. **Create dist repo** (if not exists): `gh repo create {github_org_name}/release --public`
+5. **Push workflow file**: Commit and push `.github/workflows/publish-dist.yml` to source repo
+
+If user chooses "Skip" in Phase 3, skip this entire section and print manual setup instructions.
 
 ## Agent Workflow (Optional Module)
 
