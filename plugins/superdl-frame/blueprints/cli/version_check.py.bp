@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -171,7 +172,7 @@ def notify_if_update_available(console) -> None:
             return
 
         # Cache miss or expired -- check PyPI
-        latest, has_update, _ = check_for_update()
+        latest, has_update, status = check_for_update()
         if latest is not None:
             save_detect_record(__version__, latest, has_update, "success")
             if has_update:
@@ -182,7 +183,7 @@ def notify_if_update_available(console) -> None:
                     f"运行 <<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> update 更新。[/bold yellow]"
                 )
         else:
-            save_detect_record(__version__, None, False, "network_error")
+            save_detect_record(__version__, None, False, status)
     except Exception:
         try:
             save_detect_record(__version__, None, False, "exception")
