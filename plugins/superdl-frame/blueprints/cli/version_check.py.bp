@@ -115,11 +115,12 @@ def log_update(action: str, detail: str = "") -> None:
 # PyPI check
 # ---------------------------------------------------------------------------
 
-def check_for_update() -> tuple[Optional[str], bool]:
+def check_for_update() -> tuple[Optional[str], bool, str]:
     """Query PyPI for the latest version.
 
-    Returns ``(latest_version, has_update)``.
-    On network error returns ``(None, False)``.
+    Returns ``(latest_version, has_update, status)`` where *status* is
+    one of ``"success"``, ``"network_error"``, ``"http_error"``,
+    or ``"invalid_response"``.
     """
     from <<SLOT:version_import>>src<<SLOT:version_import>> import __version__
     try:
@@ -132,10 +133,16 @@ def check_for_update() -> tuple[Optional[str], bool]:
         has_update = Version(latest) > Version(__version__)
         if has_update:
             save_cache(latest)
-        return latest, has_update
+        return latest, has_update, "success"
+    except urllib.error.HTTPError as exc:
+        logger.debug("PyPI HTTP error: %s %s", exc.code, exc.reason)
+        return None, False, "http_error"
+    except (urllib.error.URLError, OSError) as exc:
+        logger.debug("PyPI network error: %s", exc)
+        return None, False, "network_error"
     except Exception as exc:
         logger.debug("PyPI version check failed: %s", exc)
-        return None, False
+        return None, False, "invalid_response"
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +171,7 @@ def notify_if_update_available(console) -> None:
             return
 
         # Cache miss or expired -- check PyPI
-        latest, has_update = check_for_update()
+        latest, has_update, _ = check_for_update()
         if latest is not None:
             save_detect_record(__version__, latest, has_update, "success")
             if has_update:
