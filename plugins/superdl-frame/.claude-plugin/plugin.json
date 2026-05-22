@@ -1,7 +1,7 @@
 {
   "name": "superdl-frame",
   "description": "Interactive ML project scaffolding plugin. Supports single-model and multi-model projects with Rich terminal beautification, dependency-aware pipeline orchestration, complete Python package generation, and 5 standard CLI commands (update, doctor, version, tool, helpme).",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "author": {
     "name": "SuShuHeng"
   },
