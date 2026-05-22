@@ -227,6 +227,7 @@ def run_pip_args(args: list[str], console: Console, dry_run: bool = False) -> su
 
 
 def _is_windows() -> bool:
+    """Return True if running on Windows."""
     return sys.platform == "win32"
 
 
@@ -236,6 +237,7 @@ def _quote_bat_arg(value: str) -> str:
 
 
 def _generate_bat_script(pip_args: list[str], target_label: str, python_exe: str, log_dir: str) -> str:
+    """Generate a Windows .bat script that waits and runs pip install."""
     pip_command = " ".join(_quote_bat_arg(arg) for arg in pip_args)
     return f"""@echo off
 timeout /t 3 /nobreak >nul
@@ -271,7 +273,7 @@ def _windows_detached_update(pip_args: list[str], target_label: str, console: Co
         log_update("FAILED", f"bat generation error: {exc}")
         raise typer.Exit(code=1)
 
-    bat_path = os.path.join(tempfile.gettempdir(), "update.bat")
+    bat_path = tempfile.mktemp(prefix="update-", suffix=".bat")
     try:
         with open(bat_path, "w", encoding="utf-8") as f:
             f.write(script_content)
