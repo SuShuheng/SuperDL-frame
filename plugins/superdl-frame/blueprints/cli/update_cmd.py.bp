@@ -178,9 +178,6 @@ def is_wheel_newer_than_current(asset: dict[str, Any], current_version: str) -> 
 
 app = typer.Typer(help="更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 到最新版本")
 
-# Flag: suppress post-command version hint after update runs.
-_SKIP_VERSION_HINT = False
-
 # Overridable Console for testing.
 _default_console: Console | None = None
 
@@ -443,8 +440,6 @@ def update(
     dry_run: bool = typer.Option(False, "--dry-run", help="Print selected update action without installing"),
 ) -> None:
     """检查并更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 到最新版本，显示更新日志。"""
-    global _SKIP_VERSION_HINT
-    _SKIP_VERSION_HINT = True
 
     # Unwrap Typer OptionInfo when called directly
     dist_repo = _unwrap(dist_repo, None)
