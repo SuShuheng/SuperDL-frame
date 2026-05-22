@@ -1,23 +1,38 @@
-"""``<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> update`` -- check PyPI and upgrade.
+"""``<<SLOT:cli_entry_point>>project-cli<<SLOT:cli_entry_point>> update`` -- check PyPI/GitHub Releases and upgrade.
 
 Flow:
-1. Query PyPI for latest version (3s timeout)
-2. If already latest -> green message + exit
-3. Synchronous pip install with 3-attempt fallback (all platforms)
-4. On Windows: if pip fails (file lock), fall back to detached .bat script
-5. On success -> generate UPDATE.md + Rich panels + log
+1. If --dist-repo given, install from GitHub Release wheel directly
+2. Otherwise (bare update):
+   a. Try PyPI: query for latest version (3s timeout)
+   b. If PyPI has newer -> install via pip
+   c. If PyPI unreachable or no newer -> fallback to default dist repo
+3. Platform branch (PyPI or wheel):
+   - Windows: generate detached .bat script, launch via Popen(DETACHED_PROCESS), exit
+   - Linux/macOS: synchronous pip install with 3-attempt fallback
+4. On success -> re-read CSV from newly installed package
+5. Generate UPDATE.md + Rich panels + log to ~/.{cache_dir}/update.log
 """
 from __future__ import annotations
 
+import fnmatch
 import importlib
+import json
 import logging
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
 
 import typer
+from packaging.utils import InvalidWheelFilename, parse_wheel_filename
+from packaging.version import Version
+from rich.console import Console
 
 from <<SLOT:version_import>>src<<SLOT:version_import>> import __version__
 from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.update_log import (
@@ -31,10 +46,143 @@ from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.version_check import 
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_DIST_REPO = "<<SLOT:default_dist_repo>>MyProject-Lab/release<<SLOT:default_dist_repo>>"
+PACKAGE_NAME = "<<SLOT:pypi_package_name>>MyProject<<SLOT:pypi_package_name>>"
+
+
+class UpdateError(RuntimeError):
+    """User-facing update failure."""
+
+
+class NetworkUpdateError(UpdateError):
+    """User-facing update failure caused by an unreachable external service."""
+
+
+class NoDistUpdateError(UpdateError):
+    """No newer dist package available (no release, no matching wheel, same version)."""
+
+
+def normalize_package_name(name: str) -> str:
+    return name.lower().replace("_", "-").replace(".", "-")
+
+
+def parse_github_repo_url(url: str) -> tuple[str, str]:
+    raw = url.strip()
+    if raw.startswith("git+"):
+        raw = raw[4:]
+    if raw.startswith("git@github.com:"):
+        path = raw.removeprefix("git@github.com:")
+        if path.endswith(".git"):
+            path = path[:-4]
+        parts = path.split("/")
+        if len(parts) == 2 and all(parts):
+            return parts[0], parts[1]
+        raise UpdateError("Invalid GitHub repository URL.")
+    if "://" not in raw and raw.count("/") == 1:
+        owner, repo = raw.split("/", 1)
+        if owner and repo:
+            return owner, repo.removesuffix(".git")
+        raise UpdateError("Invalid GitHub repository URL.")
+    parsed = urlparse(raw)
+    if parsed.netloc.lower() != "github.com":
+        raise UpdateError("--dist-repo currently supports GitHub repository URLs only.")
+    parts = [p for p in parsed.path.strip("/").split("/") if p]
+    if len(parts) != 2:
+        raise UpdateError("Invalid GitHub repository URL.")
+    owner, repo = parts
+    return owner, repo.removesuffix(".git")
+
+
+GITHUB_API_ROOT = "https://api.github.com"
+_REQUEST_TIMEOUT = 10
+
+
+def github_api_get_json(url: str) -> Any:
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "<<SLOT:pypi_package_name>>myproject<<SLOT:pypi_package_name>>-cli-updater",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_REQUEST_TIMEOUT) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise NoDistUpdateError("GitHub Release not found.") from exc
+        if exc.code == 403:
+            raise NetworkUpdateError("GitHub API rate limit or permission error while checking releases.") from exc
+        raise UpdateError(f"GitHub API error: HTTP {exc.code}") from exc
+    except urllib.error.URLError as exc:
+        raise NetworkUpdateError(f"Could not connect to GitHub Releases: {exc.reason}") from exc
+    except json.JSONDecodeError as exc:
+        raise UpdateError("GitHub API returned invalid JSON.") from exc
+
+
+def get_github_release(
+    owner: str,
+    repo: str,
+    tag: str | None,
+    include_prerelease: bool,
+    package_name: str,
+) -> dict[str, Any]:
+    if tag:
+        return github_api_get_json(f"{GITHUB_API_ROOT}/repos/{owner}/{repo}/releases/tags/{tag}")
+    if not include_prerelease:
+        return github_api_get_json(f"{GITHUB_API_ROOT}/repos/{owner}/{repo}/releases/latest")
+    releases = github_api_get_json(f"{GITHUB_API_ROOT}/repos/{owner}/{repo}/releases")
+    for release in releases:
+        if release.get("draft"):
+            continue
+        try:
+            select_wheel_asset(release, package_name, None)
+        except UpdateError:
+            continue
+        return release
+    raise NoDistUpdateError("No non-draft GitHub Release with a matching wheel was found.")
+
+
+def select_wheel_asset(release: dict[str, Any], package_name: str, asset_pattern: str | None) -> dict[str, Any]:
+    assets = list(release.get("assets") or [])
+    available_names = [str(asset.get("name", "")) for asset in assets]
+    wheel_assets = [asset for asset in assets if str(asset.get("name", "")).endswith(".whl")]
+    pattern = asset_pattern or f"{normalize_package_name(package_name)}-*.whl"
+    matches = [asset for asset in wheel_assets if fnmatch.fnmatch(str(asset.get("name", "")), pattern)]
+    if not matches:
+        available = ", ".join(name for name in available_names if name) or "(no assets)"
+        raise NoDistUpdateError(
+            f"No matching wheel asset found in release {release.get('tag_name', '')}. "
+            f"Available assets: {available}"
+        )
+    if len(matches) == 1:
+        return matches[0]
+    universal = [asset for asset in matches if str(asset.get("name", "")).endswith("py3-none-any.whl")]
+    if len(universal) == 1:
+        return universal[0]
+    names = ", ".join(str(asset.get("name", "")) for asset in matches)
+    raise UpdateError(f"Multiple wheel assets matched ({names}). Please pass --asset-pattern to select one.")
+
+
+def extract_wheel_version(wheel_name: str) -> Version:
+    try:
+        _, version, _, _ = parse_wheel_filename(wheel_name)
+        return version
+    except InvalidWheelFilename as exc:
+        raise UpdateError(f"Invalid wheel filename: {wheel_name}") from exc
+
+
+def is_wheel_newer_than_current(asset: dict[str, Any], current_version: str) -> bool:
+    return extract_wheel_version(str(asset.get("name", ""))) > Version(current_version)
+
+
 app = typer.Typer(help="更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 到最新版本")
 
 # Flag: suppress post-command version hint after update runs.
 _SKIP_VERSION_HINT = False
+
+# Overridable Console for testing.
+_default_console: Console | None = None
 
 
 def _run_pip_install(args: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
@@ -47,41 +195,62 @@ def _run_pip_install(args: list[str], timeout: int = 120) -> subprocess.Complete
     )
 
 
+def build_pypi_update_args(
+    package_name: str,
+    pre: bool,
+    index_url: str | None,
+    extra_index_url: str | None,
+) -> list[str]:
+    """Build pip install argument list for a PyPI update."""
+    args = ["--upgrade"]
+    if pre:
+        args.append("--pre")
+    if index_url:
+        args.extend(["--index-url", index_url])
+    if extra_index_url:
+        args.extend(["--extra-index-url", extra_index_url])
+    args.append(package_name)
+    return args
+
+
+def build_wheel_update_args(wheel_url: str) -> list[str]:
+    """Build pip install argument list for a direct wheel URL update."""
+    return ["--upgrade", wheel_url]
+
+
+def run_pip_args(args: list[str], console: Console, dry_run: bool = False) -> subprocess.CompletedProcess | None:
+    """Execute pip install with the given argument list."""
+    if dry_run:
+        console.print("[bold cyan]Dry run:[/bold cyan] python -m pip install " + " ".join(args))
+        return None
+    return _run_pip_install(args)
+
+
 def _is_windows() -> bool:
-    """Return True if running on Windows."""
     return sys.platform == "win32"
 
 
-def _generate_bat_script(latest: str, python_exe: str, log_dir: str) -> str:
-    """Generate a Windows .bat script that waits and runs pip install."""
+def _quote_bat_arg(value: str) -> str:
+    escaped = value.replace('"', r'\"')
+    return f'"{escaped}"'
+
+
+def _generate_bat_script(pip_args: list[str], target_label: str, python_exe: str, log_dir: str) -> str:
+    pip_command = " ".join(_quote_bat_arg(arg) for arg in pip_args)
     return f"""@echo off
 timeout /t 3 /nobreak >nul
 
 if not exist "{log_dir}" mkdir "{log_dir}"
 
-echo [%date% %time%] ATTEMPTING ^| {latest} >> "{log_dir}\\update.log"
+echo [%date% %time%] ATTEMPTING ^| {target_label} >> "{log_dir}\\update.log"
 
-"{python_exe}" -m pip install --no-cache-dir <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>=={latest}
+"{python_exe}" -m pip install {pip_command}
 if %errorlevel% equ 0 (
-    echo [%date% %time%] SUCCESS ^| {latest} >> "{log_dir}\\update.log"
+    echo [%date% %time%] SUCCESS ^| {target_label} >> "{log_dir}\\update.log"
     goto :self_delete
 )
 
-echo [%date% %time%] RETRY ^| fallback --upgrade >> "{log_dir}\\update.log"
-"{python_exe}" -m pip install --no-cache-dir --upgrade <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>
-if %errorlevel% equ 0 (
-    echo [%date% %time%] SUCCESS ^| {latest} >> "{log_dir}\\update.log"
-    goto :self_delete
-)
-
-echo [%date% %time%] RETRY ^| second --upgrade >> "{log_dir}\\update.log"
-"{python_exe}" -m pip install --no-cache-dir --upgrade <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>
-if %errorlevel% equ 0 (
-    echo [%date% %time%] SUCCESS ^| {latest} >> "{log_dir}\\update.log"
-    goto :self_delete
-)
-
-echo [%date% %time%] FAILED ^| {latest} >> "{log_dir}\\update.log"
+echo [%date% %time%] FAILED ^| {target_label} >> "{log_dir}\\update.log"
 
 :self_delete
 del /f "%~f0"
@@ -89,28 +258,26 @@ exit
 """
 
 
-def _windows_detached_update(latest: str, console_obj) -> None:
-    """Generate a detached .bat script to update on Windows."""
-    from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_warning
-
+def _windows_detached_update(pip_args: list[str], target_label: str, console: Console) -> None:
     python_exe = sys.executable
     log_dir = str(Path.home() / ".<<SLOT:cache_dir_name>>project<<SLOT:cache_dir_name>>")
+    manual_cmd = shlex.join([python_exe, "-m", "pip", "install"] + pip_args)
 
     try:
-        script_content = _generate_bat_script(latest, python_exe, log_dir)
+        script_content = _generate_bat_script(pip_args, target_label, python_exe, log_dir)
     except Exception as exc:
-        print_cli_warning(f"无法生成更新脚本: {exc}")
-        console_obj.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
+        console.print(f"[bold red]✘  无法生成更新脚本: {exc}[/bold red]")
+        console.print(f"  [bold]请手动运行:[/bold] {manual_cmd}")
         log_update("FAILED", f"bat generation error: {exc}")
         raise typer.Exit(code=1)
 
-    bat_path = os.path.join(tempfile.gettempdir(), "_update.bat")
+    bat_path = os.path.join(tempfile.gettempdir(), "update.bat")
     try:
         with open(bat_path, "w", encoding="utf-8") as f:
             f.write(script_content)
     except Exception as exc:
-        print_cli_warning(f"无法写入更新脚本: {exc}")
-        console_obj.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
+        console.print(f"[bold red]✘  无法写入更新脚本: {exc}[/bold red]")
+        console.print(f"  [bold]请手动运行:[/bold] {manual_cmd}")
         log_update("FAILED", f"bat write error: {exc}")
         raise typer.Exit(code=1)
 
@@ -123,150 +290,255 @@ def _windows_detached_update(latest: str, console_obj) -> None:
             close_fds=True,
         )
     except Exception as exc:
-        print_cli_warning(f"无法启动更新进程: {exc}")
-        console_obj.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
+        console.print(f"[bold red]✘  无法启动更新进程: {exc}[/bold red]")
+        console.print(f"  [bold]请手动运行:[/bold] {manual_cmd}")
         log_update("FAILED", f"popen error: {exc}")
         raise typer.Exit(code=1)
 
-    print_cli_warning(
-        "Windows 下无法直接替换正在运行的可执行文件。\n"
-        f"  将在后台启动更新脚本，请等待更新完成后重新运行。"
-    )
-    console_obj.print(
+    console.print(
+        "[bold cyan]正在后台更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>>，请稍候...[/bold cyan]\n"
         f"  更新完成后，日志将写入: {os.path.join(log_dir, 'update.log')}"
     )
-    console_obj.print()
-    log_update("DETACHED", f"{__version__} -> {latest} (Windows bat)")
+    console.print()
+    log_update("DETACHED", f"{__version__} -> {target_label} (Windows bat)")
     raise typer.Exit(code=0)
 
 
-@app.callback(invoke_without_command=True)
-def update() -> None:
-    """检查并更新到最新版本，显示更新日志。"""
-    global _SKIP_VERSION_HINT
-    _SKIP_VERSION_HINT = True
+def _unwrap(value: Any, default: Any = None) -> Any:
+    from typer.models import OptionInfo, ArgumentInfo
+    if isinstance(value, (OptionInfo, ArgumentInfo)):
+        return default
+    return value
 
-    from rich.console import Console
+
+def update_from_dist_repo(
+    dist_repo: str,
+    tag: str | None,
+    asset_pattern: str | None,
+    include_prerelease: bool,
+    dry_run: bool,
+    console: Console,
+    require_newer: bool,
+) -> str | None:
+    owner, repo = parse_github_repo_url(dist_repo)
+    release = get_github_release(owner, repo, tag, include_prerelease, PACKAGE_NAME)
+    asset = select_wheel_asset(release, PACKAGE_NAME, asset_pattern)
+    target_version = str(extract_wheel_version(str(asset["name"])))
+    if require_newer and not is_wheel_newer_than_current(asset, __version__):
+        return None
+    pip_args = build_wheel_update_args(str(asset["browser_download_url"]))
+
     from rich.panel import Panel
     from rich.text import Text
 
-    console = Console(stderr=True)
-
-    # --- Step 1: Check PyPI ---
-    console.print()
-    latest, has_update = check_for_update()
-
-    if latest is None:
-        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_error
-        print_cli_error("无法连接 PyPI 检查更新。请检查网络连接。")
-        log_update("FAILED", f"{__version__} -> ? (PyPI unreachable)")
-        raise typer.Exit(code=1)
-
-    if not has_update:
-        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_success
-        print_cli_success(f"<<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 已是最新版本 V{__version__}")
-        console.print()
-        log_update("ALREADY_LATEST", f"{__version__}")
-        raise typer.Exit(code=0)
-
-    # --- Step 2: Pre-load CSV and compute version gap ---
-    try:
-        all_rows = load_update_log()
-    except Exception:
-        all_rows = []
-
-    filtered = filter_updates(all_rows, __version__, latest)
-    n_versions = len({r["version"] for r in filtered}) if filtered else 0
-
-    # --- Step 3: Show version info panel ---
     info_text = Text.from_markup(
-        f"当前版本:  V{__version__}\n"
-        f"最新版本:  V{latest}\n"
-        f"版本差距:  {n_versions} 个版本\n\n"
-        f"即将更新: V{__version__} → V{latest}"
+        f"来源: GitHub Release\n"
+        f"仓库: {owner}/{repo}\n"
+        f"Release: {release.get('tag_name', tag or '')}\n"
+        f"Wheel: {asset.get('name')}\n\n"
+        f"即将更新: V{__version__} -> V{target_version}"
     )
     console.print(Panel(info_text, title="<<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 版本更新", border_style="blue", expand=False))
 
-    # --- Step 4: Synchronous pip install with 3-attempt fallback (all platforms) ---
-    console.print()
-    with console.status("[bold cyan]正在更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>>...[/bold cyan]"):
-        result = None
-        try:
-            result = _run_pip_install(
-                ["--no-cache-dir", f"<<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>=={latest}"],
-            )
-
-            if result.returncode != 0:
-                logger.info("Exact version install failed, falling back to --upgrade: %s", result.stderr.strip())
-                result = _run_pip_install(
-                    ["--no-cache-dir", "--upgrade", "<<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>"],
-                )
-
-                if result.returncode != 0:
-                    logger.info("First --upgrade failed, retrying: %s", result.stderr.strip())
-                    result = _run_pip_install(
-                        ["--no-cache-dir", "--upgrade", "<<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>>"],
-                    )
-
-        except subprocess.TimeoutExpired:
-            from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_error
-            print_cli_error("更新超时（120s）。")
-            console.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
-            log_update("FAILED", f"timeout, {__version__} -> {latest}")
-            raise typer.Exit(code=1)
-
+    if _is_windows() and not dry_run:
+        _windows_detached_update(pip_args, release.get("tag_name") or target_version, console)
+    try:
+        result = run_pip_args(pip_args, console, dry_run=dry_run)
+    except subprocess.TimeoutExpired:
+        manual_cmd = shlex.join([sys.executable, "-m", "pip", "install"] + pip_args)
+        raise UpdateError(f"更新超时（120s）。请手动运行: {manual_cmd}")
     if result is not None and result.returncode != 0:
-        # --- Step 4b: Windows fallback to detached bat script ---
-        if _is_windows():
-            logger.info("Synchronous update failed on Windows, falling back to detached bat script")
-            _windows_detached_update(latest, console)
-            return
-        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import print_cli_error
-        print_cli_error(f"更新失败: {result.stderr.strip()}")
-        console.print("  [bold]请手动运行:[/bold] pip install <<SLOT:pypi_package_name>>project-name<<SLOT:pypi_package_name>> --upgrade")
-        log_update("FAILED", f"{__version__} -> {latest}, stderr: {result.stderr.strip()[:200]}")
-        raise typer.Exit(code=1)
+        raise UpdateError(f"更新失败: {result.stderr.strip()}")
+    log_update("SUCCESS" if not dry_run else "DRY_RUN", f"{__version__} -> {target_version} via {owner}/{repo}")
+    return target_version
 
-    # --- Step 5: Success panel ---
-    success_text = Text.from_markup(f"V{__version__} → V{latest}")
+
+def update_from_pypi(
+    latest: str,
+    pre: bool,
+    index_url: str | None,
+    extra_index_url: str | None,
+    dry_run: bool,
+    console: Console,
+) -> str:
+    primary_args = ["--no-cache-dir", f"{PACKAGE_NAME}=={latest}"]
+    if index_url:
+        primary_args.extend(["--index-url", index_url])
+    if extra_index_url:
+        primary_args.extend(["--extra-index-url", extra_index_url])
+    fallback_args = build_pypi_update_args(PACKAGE_NAME, pre, index_url, extra_index_url)
+    if _is_windows() and not dry_run:
+        _windows_detached_update(primary_args, latest, console)
+        return latest
+    try:
+        with console.status("[bold cyan]正在更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>>...[/bold cyan]"):
+            result = run_pip_args(primary_args, console, dry_run=dry_run)
+            if result is not None and result.returncode != 0:
+                logger.info("Exact version install failed, falling back to --upgrade: %s", result.stderr.strip())
+                result = run_pip_args(["--no-cache-dir"] + fallback_args, console, dry_run=dry_run)
+            if result is not None and result.returncode != 0:
+                logger.info("First --upgrade failed, retrying: %s", result.stderr.strip())
+                result = run_pip_args(["--no-cache-dir"] + fallback_args, console, dry_run=dry_run)
+    except subprocess.TimeoutExpired:
+        raise UpdateError(f"更新超时（120s）。请手动运行: pip install {PACKAGE_NAME} --upgrade")
+    if result is not None and result.returncode != 0:
+        raise UpdateError(f"更新失败: {result.stderr.strip()}")
+    return latest
+
+
+def render_post_update_changelog(current_version: str, latest: str, console: Console) -> None:
+    from rich.panel import Panel
+    from rich.text import Text
+
+    importlib.invalidate_caches()
+
+    success_text = Text.from_markup(f"V{current_version} → V{latest}")
     console.print(Panel(
         success_text,
         title="[bold green]✔ 更新成功[/bold green]",
         border_style="green",
         expand=False,
     ))
-    log_update("SUCCESS", f"{__version__} -> {latest}")
 
-    # --- Step 6: Re-read CSV from newly installed package ---
+    filtered: list[dict[str, str]] = []
     try:
-        importlib.invalidate_caches()
         all_rows = load_update_log()
-        filtered = filter_updates(all_rows, __version__, latest)
+        filtered = filter_updates(all_rows, current_version, latest)
     except Exception:
         logger.info("Failed to read changelog CSV from newly installed package")
 
-    # --- Step 7: Generate UPDATE.md ---
     update_md_path: str | None = None
     try:
-        md_content = render_update_md(filtered, __version__, latest)
+        md_content = render_update_md(filtered, current_version, latest)
         update_md_path = os.path.join(os.getcwd(), "UPDATE.md")
         with open(update_md_path, "w", encoding="utf-8") as f:
             f.write(md_content)
     except Exception as exc:
         logger.warning("Failed to generate UPDATE.md: %s", exc)
 
-    # --- Step 8: Show changelog + migration panels ---
     if filtered:
         console.print()
         render_rich_changelog(filtered, console)
-
         console.print()
         render_rich_migration(filtered, console)
 
-    # --- Step 9: Show UPDATE.md path ---
     if update_md_path:
         abs_path = os.path.abspath(update_md_path)
         console.print()
         console.print(f"  [bold]更新日志已保存至:[/bold] {abs_path}")
 
     console.print()
+
+
+@app.callback(invoke_without_command=True)
+def update(
+    dist_repo: str | None = typer.Option(None, "--dist-repo", help="GitHub dist repo slug or URL, default: {org}/release"),
+    tag: str | None = typer.Option(None, "--tag", help="GitHub Release tag to install from"),
+    asset_pattern: str | None = typer.Option(None, "--asset-pattern", help="Wheel asset pattern, e.g. myproject-*.whl"),
+    pre: bool = typer.Option(False, "--pre", help="Allow prereleases"),
+    index_url: str | None = typer.Option(None, "--index-url", help="PyPI/index mode only"),
+    extra_index_url: str | None = typer.Option(None, "--extra-index-url", help="PyPI/index mode only"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Print selected update action without installing"),
+) -> None:
+    """检查并更新 <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 到最新版本，显示更新日志。"""
+    global _SKIP_VERSION_HINT
+    _SKIP_VERSION_HINT = True
+
+    # Unwrap Typer OptionInfo when called directly
+    dist_repo = _unwrap(dist_repo, None)
+    tag = _unwrap(tag, None)
+    asset_pattern = _unwrap(asset_pattern, None)
+    pre = _unwrap(pre, False)
+    index_url = _unwrap(index_url, None)
+    extra_index_url = _unwrap(extra_index_url, None)
+    dry_run = _unwrap(dry_run, False)
+
+    console = _default_console or Console()
+
+    if tag and not dist_repo:
+        console.print("[bold red]✘[/bold red]  --tag can only be used with --dist-repo.")
+        raise typer.Exit(code=1)
+    if asset_pattern and not dist_repo:
+        console.print("[bold red]✘[/bold red]  --asset-pattern can only be used with --dist-repo.")
+        raise typer.Exit(code=1)
+    if dist_repo:
+        if index_url or extra_index_url:
+            console.print("[bold yellow]⚠[/bold yellow]  --index-url/--extra-index-url are ignored with --dist-repo.")
+        require_newer = tag is None
+        try:
+            target = update_from_dist_repo(dist_repo, tag, asset_pattern, pre, dry_run, console, require_newer=require_newer)
+        except UpdateError as exc:
+            console.print(f"[bold red]✘[/bold red]  {exc}")
+            log_update("FAILED", str(exc)[:200])
+            raise typer.Exit(code=1)
+        if target is not None and not dry_run:
+            render_post_update_changelog(__version__, target, console)
+        if target is None:
+            console.print(f"[bold green]✔[/bold green]  <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 已是最新版本 V{__version__}")
+            log_update("ALREADY_LATEST", f"{__version__}")
+        raise typer.Exit(code=0)
+
+    # --- Bare update: try PyPI first, then fallback to default dist repo ---
+    console.print()
+    latest, has_update, pypi_status = check_for_update()
+    pypi_install_failed = False
+
+    if latest is not None and has_update:
+        try:
+            target = update_from_pypi(latest, pre, index_url, extra_index_url, dry_run, console)
+        except UpdateError as exc:
+            pypi_install_failed = True
+            logger.info("PyPI install failed, will try dist repo: %s", exc)
+            log_update("FAILED", f"PyPI install failed, falling back: {str(exc)[:120]}")
+        if not pypi_install_failed:
+            log_update("DRY_RUN" if dry_run else "SUCCESS", f"{__version__} -> {target}")
+            if not dry_run:
+                render_post_update_changelog(__version__, target, console)
+            raise typer.Exit(code=0)
+
+    # PyPI unusable, no update, or install failed -- try default dist repo
+    try:
+        target = update_from_dist_repo(
+            DEFAULT_DIST_REPO,
+            tag=None,
+            asset_pattern=None,
+            include_prerelease=pre,
+            dry_run=dry_run,
+            console=console,
+            require_newer=True,
+        )
+    except NetworkUpdateError as exc:
+        if pypi_status == "network_error":
+            console.print("[bold red]✘[/bold red]  网络异常：无法连接 PyPI 或 GitHub Releases，请检查网络后重试。")
+            log_update("FAILED", f"network error; PyPI unreachable and dist repo unreachable: {str(exc)[:120]}")
+        else:
+            console.print(f"[bold red]✘[/bold red]  无法连接 GitHub Releases: {exc}")
+            log_update("FAILED", f"dist repo unreachable (PyPI was ok): {str(exc)[:120]}")
+        raise typer.Exit(code=1)
+    except NoDistUpdateError:
+        if pypi_install_failed:
+            console.print("[bold red]✘[/bold red]  PyPI 更新失败且默认分发仓库无可用替代版本。")
+            log_update("FAILED", "PyPI install failed and dist repo has no alternative wheel")
+            raise typer.Exit(code=1)
+        console.print(f"[bold green]✔[/bold green]  <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 已是最新版本 V{__version__}")
+        log_update("ALREADY_LATEST", f"{__version__}")
+        raise typer.Exit(code=0)
+    except UpdateError as exc:
+        if pypi_install_failed:
+            console.print(f"[bold red]✘[/bold red]  PyPI 更新失败且分发仓库也失败: {exc}")
+            log_update("FAILED", f"PyPI install failed and dist repo error: {str(exc)[:120]}")
+            raise typer.Exit(code=1)
+        console.print(f"[bold red]✘[/bold red]  无法检查默认分发仓库: {exc}")
+        log_update("FAILED", f"dist repo check failed: {str(exc)[:120]}")
+        raise typer.Exit(code=1)
+    if target is None:
+        if pypi_install_failed:
+            console.print("[bold red]✘[/bold red]  PyPI 更新失败且默认分发仓库无更新版本。")
+            log_update("FAILED", "PyPI install failed and dist repo wheel is not newer")
+            raise typer.Exit(code=1)
+        console.print(f"[bold green]✔[/bold green]  <<SLOT:project_display_name>>Project<<SLOT:project_display_name>> 已是最新版本 V{__version__}")
+        log_update("ALREADY_LATEST", f"{__version__}")
+        raise typer.Exit(code=0)
+    if not dry_run:
+        render_post_update_changelog(__version__, target, console)
+    raise typer.Exit(code=0)
