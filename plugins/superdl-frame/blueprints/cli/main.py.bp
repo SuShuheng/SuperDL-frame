@@ -64,7 +64,25 @@ def doctor():
     from .doctor_impl import run_doctor
     run_doctor()
 
+def _normalize_update_dist_repo_argv(argv: list[str]) -> list[str]:
+    """Insert default dist-repo value if --dist-repo is given without a value."""
+    normalized = list(argv)
+    if len(normalized) < 2 or normalized[1] != "update":
+        return normalized
+    try:
+        repo_index = normalized.index("--dist-repo", 2)
+    except ValueError:
+        return normalized
+    next_index = repo_index + 1
+    if next_index >= len(normalized) or normalized[next_index].startswith("--"):
+        normalized.insert(next_index, "<<SLOT:default_dist_repo>>MyProject-Lab/release<<SLOT:default_dist_repo>>")
+    return normalized
+
 def run():
+    import sys
+
+    original_argv = sys.argv[:]
+    sys.argv = _normalize_update_dist_repo_argv(sys.argv)
     exit_code = 0
     try:
         app()
@@ -74,10 +92,11 @@ def run():
         from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import console
         console.print("\n[yellow]操作已取消[/yellow]")
         exit_code = 130
-    # Post-command update notification (never breaks normal usage)
+    finally:
+        sys.argv = original_argv
+    # Post-command update notification (skip after update to avoid stale-version duplicate)
     try:
-        from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.update_cmd import _SKIP_VERSION_HINT
-        if not _SKIP_VERSION_HINT:
+        if not (len(original_argv) > 1 and original_argv[1] == "update"):
             from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.version_check import notify_if_update_available
             from <<SLOT:package_import>>src<<SLOT:package_import>>.cli.utils import console
             notify_if_update_available(console)
