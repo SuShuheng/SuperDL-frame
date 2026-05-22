@@ -227,7 +227,7 @@ The following CLI commands are now standard core modules, included in every gene
 
 | Command | Status | Description |
 |---------|--------|-------------|
-| `update` | New core | PyPI version check, pip install with 3-attempt fallback, changelog/migration display, UPDATE.md generation. Requires `packaging` pip package. |
+| `update` | Enhanced core | PyPI + GitHub dist-repo dual-path update, version check with 3-attempt fallback, changelog/migration display, UPDATE.md generation, Windows detached .bat support. Requires `packaging` pip package. |
 | `doctor` | Enhanced core | Environment check with platform info, summary statistics, per-line Rich output. |
 | `version` | Enhanced core | Version, project name, CLI name, PyTorch/CUDA info via typer.echo(). |
 | `tool` | New core | Tool framework with `dataset-template` subcommand + REPEAT_SLOT for custom tools. |
